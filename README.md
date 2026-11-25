@@ -162,6 +162,7 @@ Tk 随后会用真实 DPI 自算 `tk scaling`（dpi/72），文字与控件均�
 ```
 network-toolkit/
 ├── main.py                 # 入口（GUI / 自检 / 列工具）
+├── tool_allowlist.json     # 工具白名单（只有登记的模块才加载）
 ├── core/                   # 框架层（与业务无关）
 │   ├── message.py          # 消息契约：MsgType / ItemStatus / 中文文案
 │   ├── tool_base.py        # Tool 契约：BaseTool / ParamSpec
@@ -255,8 +256,11 @@ class MyTool(BaseTool):
         emit("done", {"summary": {"total": len(devices)}})
 ```
 
-然后**重启工具箱**即可在左侧看到它。参数类型支持：
-`text / password / int / bool / choice / file / dir / device_list`。
+再把模块名 `my_tool` 加进项目根的 `tool_allowlist.json` → **重启工具箱**即可在左侧看到它。
+未登记的 `.py` 不会被加载（防止丢一个文件就执行任意代码）；白名单缺失或损坏时拒绝加载全部工具。
+开发调试可临时设 `NETWORK_TOOLKIT_DEV=1` 绕过白名单。这是软约束，硬防护需代码目录只读 ACL。
+
+参数类型支持：`text / password / int / bool / choice / file / dir / device_list`。
 
 ## 5. 踩坑清单（写工具前必读）
 
@@ -472,6 +476,7 @@ The "About" dialog shows the measured DPI and scaling for troubleshooting.
 ```
 network-toolkit/
 ├── main.py                      # Entry point (GUI / self-test / list tools)
+├── tool_allowlist.json          # Tool allowlist (only registered modules are loaded)
 ├── core/                        # Framework layer (business-agnostic)
 │   ├── message.py               # Message contract: MsgType / ItemStatus / Chinese text
 │   ├── tool_base.py             # Tool contract: BaseTool / ParamSpec
@@ -565,8 +570,9 @@ class MyTool(BaseTool):
         emit("done", {"summary": {"total": len(devices)}})
 ```
 
-Then **restart the toolbox** and the tool appears in the left navigation. Supported parameter types:
-`text / password / int / bool / choice / file / dir / device_list`.
+Then add the module name `my_tool` to `tool_allowlist.json` in the project root and **restart the toolbox** — the tool appears in the left navigation. Unregistered `.py` files are not loaded (prevents arbitrary code execution by dropping in a single file); a missing or corrupted allowlist causes all tools to be rejected. For development, set `NETWORK_TOOLKIT_DEV=1` to bypass the allowlist. This is a soft constraint; hard protection requires a read-only ACL on the code directory.
+
+Supported parameter types: `text / password / int / bool / choice / file / dir / device_list`.
 
 ### 5. Pitfalls (read before writing a tool)
 

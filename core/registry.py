@@ -2,11 +2,18 @@
 """工具注册中心（对应 PRD FR-101）。
 
 扫描 tools/ 目录，自动发现 BaseTool 子类；单个工具加载失败不影响整体启动。
+
+安全约束：只加载项目根 tool_allowlist.json 登记的模块。这是攻击面 A2 的
+最小防护——丢一个 .py 进 tools/ 不再自动执行其顶层代码。注意这是**软约束**：
+能写项目目录的人也能改白名单；硬约束需代码目录只读 ACL（见 SECURITY_DESIGN.md）。
+开发调试可用 NETWORK_TOOLKIT_DEV=1 绕过白名单。
 """
 import importlib
 import importlib.util
 import inspect
+import json
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -14,6 +21,24 @@ from typing import Dict, List, Tuple
 from core.tool_base import BaseTool
 
 logger = logging.getLogger(__name__)
+
+ALLOWLIST_FILE = "tool_allowlist.json"
+DEV_MODE_ENV = "NETWORK_TOOLKIT_DEV"
+
+
+def _load_allowlist(tools_dir):
+    """读白名单 → (允许的模块名集合, 错误信息)。错误时返回空集合（fail-closed）。"""
+    path = Path(tools_dir).parent / ALLOWLIST_FILE
+    if not path.exists():
+        return set(), "工具白名单缺失：%s" % path
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        mods = data.get("modules") or []
+        if not isinstance(mods, list):
+            return set(), "工具白名单 modules 必须是数组"
+        return set(str(m) for m in mods if str(m)), None
+    except Exception as exc:
+        return set(), "工具白名单解析失败：%s: %s" % (type(exc).__name__, exc)
 
 
 def _iter_tool_modules(tools_dir):
@@ -40,8 +65,25 @@ class Registry:
             self.load_errors.append((str(self.tools_dir), "工具目录不存在"))
             return self
 
+        allowed, allow_err = _load_allowlist(self.tools_dir)
+        dev_mode = str(os.environ.get(DEV_MODE_ENV, "")).strip() in ("1", "true", "True")
+        if allow_err and not dev_mode:
+            # fail-closed：白名单缺失/损坏时不加载任何工具，
+            # 而不是退回"全部放行"（那等于没有白名单）
+            self.load_errors.append((ALLOWLIST_FILE, allow_err))
+            logger.error("工具白名单不可用，已拒绝加载全部工具：%s", allow_err)
+            return self
+        if allow_err:
+            logger.warning("开发模式绕过白名单错误：%s", allow_err)
+
         seen_ids = {}
         for path in _iter_tool_modules(self.tools_dir):
+            if not dev_mode and path.stem not in allowed:
+                # 未登记的 .py：不 import，其顶层代码不会执行
+                msg = "未登记在 %s，拒绝加载" % ALLOWLIST_FILE
+                self.load_errors.append((path.name, msg))
+                logger.warning("拒绝加载未登记的工具模块 %s", path.name)
+                continue
             mod_name = "tools." + path.stem
             try:
                 if mod_name in sys.modules:

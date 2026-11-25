@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
 
-from core.errors import DependencyMissing
+from core.errors import CredentialError, DependencyMissing
 from core.result_writer import app_data_dir
 
 STORE_FILE = "credentials.enc"
@@ -88,18 +88,28 @@ def _encrypt(plain):
 
 
 def _decrypt(cipher, text):
+    """解密失败一律抛异常（fail-closed），不再返回 None 冒充"没配凭证"。
+
+    None 会让连接层报"凭证库里没有这条"，把"文件被破坏/换账户导致解不开"
+    误判成用户配置问题，现场无从察觉。改为 CredentialError（映射 FAIL_AUTH）。
+    """
     if cipher == "dpapi":
         data = _dpapi_decrypt(text)
-        return data.decode("utf-8") if data else None
+        if not data:
+            raise CredentialError("DPAPI 解密失败（换用户/换机器或凭证被篡改）")
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise CredentialError("DPAPI 解密结果不是有效 UTF-8") from exc
     if cipher == "fernet":
         f = _fernet()
         if f is None:
-            return None
+            raise DependencyMissing("缺少 cryptography，无法解密凭证")
         try:
             return f.decrypt(text.encode("ascii")).decode("utf-8")
-        except Exception:
-            return None
-    return None
+        except Exception as exc:
+            raise CredentialError("Fernet 解密失败（凭证被篡改或密钥不匹配）") from exc
+    raise CredentialError("未知凭证加密方式：%s" % cipher)
 
 
 def _load_raw():
@@ -108,9 +118,14 @@ def _load_raw():
         return {"version": 1, "cipher": "dpapi", "items": []}
     try:
         with open(str(path), "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {"version": 1, "cipher": "dpapi", "items": []}
+            raw = json.load(f)
+        if not isinstance(raw, dict) or not isinstance(raw.get("items", []), list):
+            raise ValueError("凭证库结构不是预期的 dict/items 列表")
+        return raw
+    except Exception as exc:
+        raise CredentialError(
+            "凭证库文件损坏或无法解析（%s: %s），已拒绝加载以防静默丢失凭证"
+            % (type(exc).__name__, exc)) from exc
 
 
 def _save_raw(raw):

@@ -109,15 +109,22 @@ class CredentialDialog(object):
             self.tree.delete(*self.tree.get_children())
         except Exception:
             pass
-        names = list_credentials()
-        for name in names:
-            cred = get_credential(name) or None
-            remark = ""
-            if cred is not None:
-                remark = cred.remark
+        try:
+            names = list_credentials()
+            rows = []
+            for name in names:
+                # 凭证库 fail-closed：损坏条目会抛 CredentialError，
+                # 不静默显示成空凭证；整库错误在这里兜住并提示，不让窗口崩
+                cred = get_credential(name) or None
+                rows.append((name, cred))
+        except Exception as exc:
+            self.lbl_status.configure(text="读取凭证库失败：%s" % exc)
+            return
+        for name, cred in rows:
             self.tree.insert("", "end", iid=name,
                              values=(name, cred.username if cred else "",
-                                     cred.auth_type if cred else "", remark))
+                                     cred.auth_type if cred else "",
+                                     cred.remark if cred else ""))
         self.lbl_status.configure(text="共 %d 条凭证。设备清单里的「凭证」列填这里的名称。"
                                   % len(names))
 
@@ -137,7 +144,12 @@ class CredentialDialog(object):
             Messagebox.show_info("请先在列表里选中一条凭证。", title="提示", parent=self.win)
             return
         name = sel[0]
-        cred = get_credential(name)
+        try:
+            cred = get_credential(name)
+        except Exception as exc:
+            Messagebox.show_error("读取凭证「%s」失败：%s" % (name, exc),
+                                  title="读取失败", parent=self.win)
+            return
         if cred is None:
             Messagebox.show_error("读取凭证「%s」失败（解密失败？）" % name,
                                   title="读取失败", parent=self.win)

@@ -1,0 +1,18 @@
+{
+  "_说明": "工具白名单：只有这里登记的 .py 才会被 Registry 加载。新增工具时把模块名（不含 .py）加进 modules 即可，无需改 registry.py。设置环境变量 NETWORK_TOOLKIT_DEV=1 可临时绕过（仅开发调试）。这是软约束，需配合代码目录只读 ACL 才是硬防护。",
+  "schema": 1,
+  "modules": [
+    "batch_backup",
+    "crc_compare",
+    "crc_trend",
+    "demo_scan",
+    "iface_collect",
+    "iface_desc",
+    "ip_calc",
+    "ip_extract",
+    "session_extract",
+    "session_rename",
+    "session_sync",
+    "zte_check"
+  ]
+}
