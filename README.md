@@ -24,7 +24,7 @@
 - 🔐 **凭证不落盘** — Windows DPAPI 加密（Fernet 降级），工具只拿引用不碰明文
 - 🌐 **双通道连接** — netmiko / paramiko 按厂商自动切换，覆盖 7 家设备
 - ⏰ **双套定时** — 应用内调度（每工具独立时间点）+ Windows 计划任务（系统级流水线）
-- 🧩 **12 个内置工具** — 采集 / 备份 / CRC 对比 / 趋势 / 会话管理 / 合规检查
+- 🧩 **13 个内置工具** — 采集 / 备份 / CRC 对比 / 趋势 / 会话管理 / 合规检查 / Ping 检测
 - 🎨 **双主题 UI** — 深色 / 浅色语义色板，高分屏自适应，运行时生成图标
 - 📊 **秒开历史结果** — 紧凑 JSON 索引 + 分帧渲染，几千行结果不卡顿
 
@@ -207,6 +207,7 @@ network-toolkit/
 │   ├── crc_compare.py      # 接口 CRC 对比分析（今 vs 昨）
 │   ├── crc_trend.py        # CRC 趋势分析（走势图/排行条形图）
 │   ├── ip_extract.py       # 接口IP/管理口/环回口提取
+│   ├── ping_check.py       # 批量 Ping 检测（可达性/丢包/延迟/抖动）
 │   ├── ip_calc.py          # IP/CIDR 转换计算
 │   ├── session_extract.py  # 会话信息提取
 │   ├── session_rename.py   # 会话 Hostname 批量修改
@@ -330,9 +331,9 @@ class MyTool(BaseTool):
 清单导入（CSV/TXT/xlsx）、凭证加密（DPAPI/Fernet）、双通道连接层、
 应用内定时调度 + Windows 计划任务、`--cli` 无界面运行、双主题 UI。
 
-**已整合工具（12 个）**：批量备份、接口信息采集、接口描述采集、接口 CRC 对比分析、
-CRC 趋势分析、接口IP/管理口提取、IP/CIDR 转换、会话信息提取、会话 Hostname 修改、
-会话配置同步、中兴交换机合规检查，另有演示工具 `demo_scan`。
+**已整合工具（13 个）**：批量备份、接口信息采集、接口描述采集、接口 CRC 对比分析、
+CRC 趋势分析、批量 Ping 检测、接口IP/管理口提取、IP/CIDR 转换、会话信息提取、
+会话 Hostname 修改、会话配置同步、中兴交换机合规检查，另有演示工具 `demo_scan`。
 
 **后续版本**：地址扫描与信息采集工具、结果统计页、参数模板、失败项重试、打包 exe。
 **明确不做**：账号权限、Web 化、配置下发。
@@ -351,7 +352,7 @@ CRC 趋势分析、接口IP/管理口提取、IP/CIDR 转换、会话信息提�
 - 🔐 **No plaintext credentials** — Windows DPAPI (Fernet fallback); tools receive references only
 - 🌐 **Dual-channel connectivity** — netmiko / paramiko switched per vendor, covering 7 device families
 - ⏰ **Two scheduling mechanisms** — in-app scheduler (per-tool timer) + Windows Task Scheduler (system-level pipeline)
-- 🧩 **12 built-in tools** — collection / backup / CRC comparison / trends / session management / compliance
+- 🧩 **13 built-in tools** — collection / backup / CRC comparison / trends / session management / compliance / ping check
 - 🎨 **Dual-theme UI** — dark / light semantic palettes, HiDPI-aware, runtime-generated icons
 - 📊 **Instant history open** — compact JSON index + chunked rendering; thousands of rows stay responsive
 
@@ -521,6 +522,7 @@ network-toolkit/
 │   ├── crc_compare.py           # Interface CRC comparison (today vs yesterday)
 │   ├── crc_trend.py             # CRC trend analysis (line chart / ranking bar chart)
 │   ├── ip_extract.py            # Interface IP / management port / loopback extraction
+│   ├── ping_check.py            # Batch ping check (reachability / loss / latency / jitter)
 │   ├── ip_calc.py               # IP / CIDR conversion
 │   ├── session_extract.py       # Session info extraction
 │   ├── session_rename.py        # Batch session hostname modification
@@ -642,10 +644,10 @@ two independent version numbers; do not confuse them.
 result output and export, device list import (CSV/TXT/xlsx), credential encryption (DPAPI/Fernet),
 dual-channel connection layer, in-app scheduling + Windows Task Scheduler, `--cli` headless execution, dual-theme UI.
 
-**Integrated tools (12)**: batch backup, interface info collection, interface description collection,
-interface CRC comparison, CRC trend analysis, interface IP / management port extraction, IP/CIDR conversion,
-session info extraction, session hostname modification, session config sync, ZTE switch compliance check,
-plus the `demo_scan` demo tool.
+**Integrated tools (13)**: batch backup, interface info collection, interface description collection,
+interface CRC comparison, CRC trend analysis, batch ping check, interface IP / management port extraction,
+IP/CIDR conversion, session info extraction, session hostname modification, session config sync,
+ZTE switch compliance check, plus the `demo_scan` demo tool.
 
 **Future versions**: address scanning and info collection tools, a results statistics page, parameter templates,
 failed-item retry, and exe packaging.

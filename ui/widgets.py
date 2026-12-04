@@ -141,11 +141,11 @@ class Meter(tk.Canvas):
             mid = h / 2.0
             t = self._thick
             pad = t / 2.0 + 1
-            # 浅色主题下 elevated(#f7fafd) 贴在白底上几乎看不见；
-            # border(#dce4ef) 也太淡，用 border_strong(#c2d0e2) 才有存在感
-            track = ((p.get("border_strong") or p.get("border"))
-                     if _is_light(p.get("app"))
-                     else p.get("elevated", "#1a2b46"))
+            # 轨道必须一眼能看见，否则进度条像一条悬空的蓝线：
+            #   深色主题 elevated(#1a2b46) 贴 app(#0a1120) 几乎同色，看不出轨道；
+            #   浅色主题 elevated(#f7fafd) 贴白底也几乎看不见。
+            # border_strong 在两套主题下都明显（#33507a / #c2d0e2）。
+            track = p.get("border_strong") or p.get("border") or p.get("elevated", "#1a2b46")
             brand = p.get("brand", "#22d3ee")
             # capstyle="round" 让线两端自带半圆，天然就是胶囊形
             self.create_line(pad, mid, w - pad, mid,

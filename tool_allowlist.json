@@ -8,6 +8,7 @@
     "demo_scan",
     "iface_collect",
     "iface_desc",
+    "ping_check",
     "ip_calc",
     "ip_extract",
     "session_extract",

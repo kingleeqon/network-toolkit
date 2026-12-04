@@ -70,6 +70,19 @@ MIN_FONT_SIZE = 8
 MAX_FONT_SIZE = 32
 OUTPUT_MIN_H = 150           # 自动贴合时输出区（图表/结果表）保底高度
 OUTPUT_MIN_H_USER = 200      # 用户手动拖过分隔条后，输出区只需保底这么多
+PANEL_MIN_W = 260            # 参数区右侧「历史结果」面板的最小宽度（≈ 一张 KPI 卡）
+PANEL_MAX_W = 420            # 面板宽度上限，防止超宽屏上被拉成一条长条
+PANEL_GAP = 14               # 面板列的左右 padx（6 + 8）
+PANEL_MIN_CANVAS = 820       # 参数区窄于这个宽度就不挂历史面板，先把参数排开
+
+
+def panel_target_width(canvas_w):
+    """历史结果面板的目标宽度：主区宽的 1/4（≈ 一张 KPI 卡），260~420 之间。"""
+    try:
+        w = float(canvas_w or 0)
+    except (TypeError, ValueError):
+        w = 0.0
+    return max(PANEL_MIN_W, min(PANEL_MAX_W, int(w / 4.0)))
 
 
 def load_ui_pref():
@@ -164,6 +177,9 @@ class MainWindow(object):
             pass
         self._build_layout()
         self._load_tools()
+        # 启动时不预选工具：显示欢迎页，工作区（KPI/参数/开始执行）整块收起。
+        # 放在 _load_tools 之后，页脚才能显示真实的工具数。
+        self._show_welcome(True)
         # 应用内定时器：到点自动跑「采集 + 备份 + 对比」（应用开着才有效）
         self._sched_log_targets = []      # 打开着的「定时任务」窗口的输出框
         self.scheduler = SchedulerManager(on_log=self._on_scheduler_log,
@@ -534,6 +550,27 @@ class MainWindow(object):
         except Exception:
             pass
 
+    def _sync_kpi_visibility(self, tool):
+        """按工具声明显示/隐藏 KPI 条（默认显示，不影响现有工具）。"""
+        strip = getattr(self, "kpi_strip", None)
+        if strip is None:
+            return
+        try:
+            want = bool(getattr(tool, "show_kpi", True)) if tool is not None else True
+            # 不能用 winfo_ismapped() 判断「当前是否显示」：它表示**是否已映射到
+            # 屏幕**，刚 grid() 过的控件要等 Tk 跑到 idle 才会变 1。
+            # 启动后第一次选工具时，_show_welcome(False) 刚把 KPI 条 grid() 回来，
+            # 这里读到的还是 0，「该隐藏」的分支被跳过 —— 表现就是第一次点「批量
+            # Ping 检测」KPI 条还在，切到别的工具再切回来才正常。
+            # grid_info() 看的是「网格管理器里有没有它」，与有没有画出来无关。
+            managed = bool(strip.grid_info())
+            if want and not managed:
+                strip.grid()
+            elif not want and managed:
+                strip.grid_remove()
+        except Exception:
+            pass
+
     def _reset_kpi(self):
         self._run_started_at = None
         self._planned_total = 0
@@ -679,9 +716,10 @@ class MainWindow(object):
         # —— 工具头：面包屑 + 名称 + 分类徽章（版本 / id 不展示，见设计评审）——
         head = ttk.Frame(right)
         head.grid(row=0, column=0, sticky="ew", padx=4, pady=(8, 2))
-        # darkly 主题下 secondary.TLabel 前景是 #444444，压在深底上几乎看不见；
-        # 改用自定义 Desc.TLabel，只覆盖前景色，背景仍随主题透明。
-        self.crumb = ttk.Label(head, text="工具箱", style="Desc.TLabel")
+        self.head = head
+        # ttkbootstrap 的 Label 会忽略 style= 参数（传 Desc.TLabel 实际仍是
+        # TLabel），灰字只能用 bootstyle="secondary" 才会落到 secondary.TLabel
+        self.crumb = ttk.Label(head, text="工具箱", bootstyle="secondary")
         self.crumb.grid(row=0, column=0, sticky="w")
         line = ttk.Frame(head)
         line.grid(row=1, column=0, sticky="w", pady=(2, 0))
@@ -692,7 +730,7 @@ class MainWindow(object):
                                  padx=7, pady=1)
         self.cat_chip.pack(side="left", padx=(10, 4))
 
-        self.tool_desc = ttk.Label(right, text="", style="Desc.TLabel",
+        self.tool_desc = ttk.Label(right, text="", bootstyle="secondary",
                                    wraplength=780)
         self.tool_desc.grid(row=1, column=0, sticky="w", padx=4, pady=(0, 6))
         # 换行宽度跟着窗口走：写死 780 在窄窗口会折成第二行只剩一个"）"
@@ -844,6 +882,88 @@ class MainWindow(object):
         # key -> 当前标签页的页签 id（用于 select）
         self._tab_ids = {}
         self._current_tab_keys = []
+
+        # 未选择工具时的欢迎页（与上面整套工作区互斥显示，见 _show_welcome）
+        self.welcome = self._build_welcome(right)
+        self.welcome.grid_remove()
+
+    def _build_welcome(self, right):
+        """未选择工具时的欢迎页。
+
+        刚打开程序时 current_tool 为空：KPI 四张卡全是「—/尚未运行」，
+        参数卡写着「请先在左侧选择工具」，开始执行按钮是灰的——一整屏都是
+        空框。改成把工作区整块收起来，只显示这页。
+
+        着色注意：ttkbootstrap 的 Label/Frame 会**忽略 style= 参数**
+        （传 "Desc.TLabel" 实际仍是 "TLabel"，这一点是实测出来的），
+        所以灰字一律走 bootstyle="secondary"（对应 secondary.TLabel），
+        品牌色的分隔线与编号只能用 tk 控件并登记到 _refresh_theme_colors 重涂。
+        """
+        box = ttk.Frame(right)
+        box.grid(row=0, column=0, rowspan=4, sticky="nsew", padx=4, pady=4)
+        p = ui_theme.palette(self._theme_mode)
+
+        inner = ttk.Frame(box)
+        inner.place(relx=0.5, rely=0.45, anchor="center")
+
+        # 字号一律写在控件上：ttk 样式里的 font 会被 ttkbootstrap 的默认字体盖掉
+        ttk.Label(inner, text="欢迎使用网络运维工具箱",
+                  font=(FONT_FAMILY, 20, "bold")).pack()
+        # 品牌色短分隔：纯文字的一屏给一个视觉落点，也暗示了品牌色
+        self.welcome_rule = tk.Frame(inner, bg=p["brand"], height=3, width=56)
+        self.welcome_rule.pack(pady=(12, 0))
+        self.welcome_rule.pack_propagate(False)
+        ttk.Label(inner,
+                  text="采集 · 备份 · CRC 对比 · 趋势分析 · 会话管理 · 合规检查 · Ping 检测",
+                  bootstyle="secondary").pack(pady=(12, 0))
+
+        steps = ttk.Frame(inner)
+        steps.pack(pady=(28, 0))
+        self._welcome_nums = []
+        for col, (num, name, desc) in enumerate((
+                ("01", "选择工具", "左侧按分类浏览，\n或在搜索框按名称 / id 过滤"),
+                ("02", "填写参数", "数量、凭证、设备清单；\n缺项与格式错误会就地提示"),
+                ("03", "开始执行", "结果表、图表、日志同屏，\n可直接导出留存"),)):
+            cell = ttk.Frame(steps)
+            cell.grid(row=0, column=col, sticky="nw",
+                      padx=(0 if col == 0 else 38, 0))
+            num_lbl = tk.Label(cell, text=num, bg=p["app"], fg=p["brand"],
+                               font=(ui_theme.FONT_MONO, 15, "bold"))
+            num_lbl.pack(anchor="w")
+            self._welcome_nums.append(num_lbl)
+            ttk.Label(cell, text=name,
+                      font=(FONT_FAMILY, 11, "bold")).pack(anchor="w", pady=(4, 3))
+            ttk.Label(cell, text=desc, bootstyle="secondary",
+                      justify="left").pack(anchor="w")
+
+        self.welcome_foot = ttk.Label(box, text="", bootstyle="secondary")
+        # place 没有 pady 选项，底部留白用 y 负偏移（anchor="s" 时向上抬）
+        self.welcome_foot.place(relx=0.5, rely=1.0, anchor="s", y=-12)
+        return box
+
+    def _show_welcome(self, show):
+        """切换「欢迎页」与「工具工作区」（工具头 + KPI + 参数 + 输出）。
+
+        两个都铺在 right 的第 0~3 行，靠 grid_remove/grid 互斥，不销毁控件：
+        已经建好的参数区/结果表在选中工具后必须原样复用，重建会丢输出缓存。
+        """
+        if getattr(self, "welcome", None) is None:
+            return
+        try:
+            if show:
+                for w in (self.head, self.tool_desc, self.kpi_strip, self.vsplit):
+                    w.grid_remove()
+                tools = getattr(self.registry, "tools", None) or {}
+                self.welcome_foot.configure(
+                    text="已加载 %d 个工具 · 快捷键 F11 全屏 / Esc 退出 · 版本 v%s"
+                         % (len(tools), self.app_version))
+                self.welcome.grid()
+            else:
+                self.welcome.grid_remove()
+                for w in (self.head, self.tool_desc, self.kpi_strip, self.vsplit):
+                    w.grid()
+        except Exception:
+            pass
 
     def _rebuild_output_tabs(self, keys):
         """按工具的 output_tabs 声明重建标签页（移除旧的再按序加入）。
@@ -1214,7 +1334,14 @@ class MainWindow(object):
             pass
 
     def _on_form_changed(self, *_args):
-        """表单任一参数变化 → 防抖同步定时快照 + 防抖刷新历史结果列表。"""
+        """表单任一参数变化 → 联动置灰 + 防抖同步定时快照 + 刷新历史结果。"""
+        # 条件启用（如输入模式切换后锁住不适用的输入框）；必须同步执行，
+        # 否则用户改完下拉还要等 600ms 才看到控件变灰
+        try:
+            if self.form:
+                self.form.apply_dependencies()
+        except Exception:
+            pass
         # 历史结果列表只在「结果输出目录」真的变了才扫盘（用户每敲一个字符
         # 都 glob 一次没必要，路径没输完时还会扫到不存在的目录）
         self._schedule_refresh_result_files()
@@ -1518,7 +1645,6 @@ class MainWindow(object):
             # 所有 ttk Label 与容器同底色，否则会出现一块块灰斑
             st.configure("TLabel", background=app, foreground=fg)
             st.configure("secondary.TLabel", background=app, foreground=fg2)
-            st.configure("Desc.TLabel", background=app, foreground=fg2)
             # 进度百分比等需要等宽对齐的小标签
             st.configure("Mono.TLabel", background=app, foreground=fg2,
                          font=(ui_theme.FONT_MONO, 9))
@@ -1682,6 +1808,13 @@ class MainWindow(object):
         paint(self.fail_badge, p["panel"], p["warning"])
 
         paint(self.kpi_strip, p["app"])
+        # 欢迎页的分隔线与编号是 tk 控件，不跟 ttk 样式走，显式重涂
+        try:
+            paint(self.welcome_rule, p["brand"])
+            for lbl in self._welcome_nums:
+                paint(lbl, p["app"], p["brand"])
+        except Exception:
+            pass
         for _key, card_rec in self._kpi_cards.items():
             (val, sub, ic, card, box, lbl, tone, corners, icon_name, top) = card_rec
             paint(card, p["surface"])
@@ -1864,10 +1997,16 @@ class MainWindow(object):
         self._sync_sched_params()
 
         self.current_tool = tool
+        # 收起欢迎页、展开工具工作区（首次选工具就是在这里切换过来）
+        self._show_welcome(False)
         self.tool_title.configure(text=tool.name)
         self.tool_desc.configure(text=getattr(tool, "description", "") or "")
         self._update_head_chips(tool)
         self._reset_kpi()
+        # KPI 条按工具声明显隐：以"目标"为口径的工具（如批量 Ping）不该
+        # 把目标数显示成"设备总数"。grid_remove 后 row=2 收拢为 0 高，
+        # 不影响下面的参数/输出分栏；切回其他工具再 grid() 恢复。
+        self._sync_kpi_visibility(tool)
 
         # 按工具的 output_tabs 声明重建输出标签页
         tabs = getattr(tool, "output_tabs", None) or ["result", "log", "summary"]
@@ -1881,11 +2020,13 @@ class MainWindow(object):
                 text="%d 项参数" % n if n else "无参数")
         except Exception:
             pass
-        # 参数区宽度决定排两列还是一列（窄窗口排两列会把第二列切在右边缘）
+        # 参数区宽度决定能并排排几列（窄窗口排太多列会把右边的列切在边缘）
         self.form = FormBuilder(self.form_frame, tool.params,
-                                avail_width=self._form_avail_width(),
+                                avail_width=self._form_grid_width(),
                                 on_device_count=self._on_device_count)
         self._restore_form_values(tool)
+        # 恢复完参数值再判定条件启用（如 Ping 的输入模式决定哪组输入框可用）
+        self.form.apply_dependencies()
         # 监听表单变化：改归档目录/清单等立即同步到定时参数快照
         self._watch_form_vars()
         self._fill_recent_device_list()
@@ -1896,6 +2037,9 @@ class MainWindow(object):
         self._add_font_row()
         # 参数区右侧的「历史结果」面板（工具声明了 result_files_param 才有）
         self._build_result_files_panel(tool)
+        # 换工具后画布宽度没变、<Configure> 不会再来，必须主动把内容宽度同步一次，
+        # 否则新表单会沿用上一个工具算出来的列宽
+        self._sync_form_item_width()
         # 换工具后参数区回到顶部并刷新滚动范围（否则新表单会停在上一份的滚动位置）
         try:
             self.form_canvas.yview_moveto(0)
@@ -1931,6 +2075,9 @@ class MainWindow(object):
         except Exception:
             pass
         self.set_state(IDLE)
+        # set_state(IDLE) 会整体 set_enabled(True)，放到最后再套一次条件启用，
+        # 确保切工具后模式锁一定是生效的
+        self.form.apply_dependencies()
 
     # —— 显示字号（每个工具的参数区底部都有，作用于结果表/日志/摘要/图表）——
     def _form_avail_width(self):
@@ -1947,6 +2094,32 @@ class MainWindow(object):
             gw = self.root.winfo_width()
             return max(800, gw - 300) if gw > 60 else 800
         except Exception:
+            return 800
+
+    def _panel_reserve(self, width=None):
+        """右侧「历史结果」面板会吃掉的横向空间（没挂面板时为 0）。
+
+        列数是按参数区宽度算的，如果直接拿整幅画布宽度去算，挂面板的工具
+        （目前是 CRC 接口CRC对比）会多算一整列：面板把空间占走，参数列只能
+        被压到最小宽度以下，于是好端端的窗口冒出一条横向滚动条。
+        """
+        tool = self.current_tool
+        if tool is None or not getattr(tool, "result_files_param", ""):
+            return 0
+        w = width if width else self._form_avail_width()
+        try:
+            if float(w) < PANEL_MIN_CANVAS:
+                return 0
+        except (TypeError, ValueError):
+            return 0
+        return panel_target_width(w) + PANEL_GAP
+
+    def _form_grid_width(self, width=None):
+        """排参数用的净宽度 = 参数区宽度 − 历史结果面板占位。"""
+        base = self._form_avail_width() if width is None else width
+        try:
+            return max(260, float(base) - self._panel_reserve(base))
+        except (TypeError, ValueError):
             return 800
 
     def _add_font_row(self):
@@ -1979,7 +2152,7 @@ class MainWindow(object):
         self._result_files = []
         if tool is None or not getattr(tool, "result_files_param", ""):
             return
-        if self._form_avail_width() < 820:
+        if self._form_avail_width() < PANEL_MIN_CANVAS:
             return          # 窄窗口先不挤，宽度恢复后 _reflow_form 会重建
         try:
             rowspan = max(1, self.form.footer_row())
@@ -1992,9 +2165,9 @@ class MainWindow(object):
             # 宽度由 _sync_hist_width 按窗口宽度动态给 minsize（≈ 一张 KPI 卡），
             # 留白列吃掉其余空间 —— 面板不会吞掉 100% 剩余宽度变回长条。
             self.form_frame.columnconfigure(self.form.cols, weight=0,
-                                           minsize=260)
+                                           minsize=PANEL_MIN_W, uniform="")
             self.form_frame.columnconfigure(self.form.cols + 1, weight=1,
-                                           minsize=0)
+                                           minsize=0, uniform="")
             self._sync_hist_width()
 
             ttk.Label(panel, text="历史结果（结果输出目录）",
@@ -2034,17 +2207,34 @@ class MainWindow(object):
                 return
             if not getattr(self.current_tool, "result_files_param", ""):
                 return
-            wide = float(width) >= 820
+            wide = float(width) >= PANEL_MIN_CANVAS
             panel = getattr(self, "_files_panel", None)
             if panel is None:
                 if wide:
                     self._build_result_files_panel(self.current_tool)
                 return
+            # 同样用 grid_info() 而不是 winfo_ismapped()：面板刚 grid() 完还没
+            # 映射到屏幕时 ismapped 仍是 0，会被误判成「已收起」而重复 grid()
+            managed = bool(panel.grid_info())
             if wide:
-                if not panel.winfo_ismapped():
+                if not managed:
                     panel.grid()
+                    # 面板重新出现 → 它那一列的宽度要跟着当前窗口重算
+                    self._sync_hist_width(width)
             else:
-                panel.grid_remove()
+                if managed:
+                    panel.grid_remove()
+                    # 面板收起后必须把它那一列的 minsize 清掉，
+                    # 否则网格还留着 274px 的空列，参数区右侧凭空多一块空白
+                    try:
+                        self.form_frame.columnconfigure(
+                            self.form.cols, weight=0, minsize=0, uniform="")
+                        self.form_frame.columnconfigure(
+                            self.form.cols + 1,
+                            weight=getattr(self.form, "spacer_weight", 1),
+                            minsize=0, uniform="")
+                    except Exception:
+                        pass
         except Exception:
             pass
 
@@ -2086,11 +2276,27 @@ class MainWindow(object):
             w = canvas_w if canvas_w else self.form_canvas.winfo_width()
             if not w or w <= 60:
                 return
-            target = max(260, min(420, int(w / 4.0)))
+            if not panel.grid_info():
+                # 面板被收起了，这一列不能再占宽度：否则参数列被压回最小宽、
+                # 右边凭空多出一块「看不见面板的空白」
+                self.form_frame.columnconfigure(self.form.cols, weight=0,
+                                                minsize=0, uniform="")
+                self.form_frame.columnconfigure(
+                    self.form.cols + 1,
+                    weight=getattr(self.form, "spacer_weight", 1),
+                    minsize=0, uniform="")
+                return
+            target = panel_target_width(w)
+            # uniform="" 是必须的：这一列不能留在参数列的等分组里，
+            # 否则面板宽度会被当成「每列都该这么宽」，整行直接被撑爆
             self.form_frame.columnconfigure(self.form.cols, weight=0,
-                                           minsize=target)
-            self.form_frame.columnconfigure(self.form.cols + 1, weight=1,
-                                           minsize=0)
+                                           minsize=target, uniform="")
+            # 留白列的权重由 form_builder 按「铺满 / 定宽」决定：
+            # 铺满模式下必须是 0，否则它会把参数列挤回去、右边又空一块
+            self.form_frame.columnconfigure(
+                self.form.cols + 1,
+                weight=getattr(self.form, "spacer_weight", 1), minsize=0,
+                uniform="")
         except Exception:
             pass
 
@@ -2301,23 +2507,35 @@ class MainWindow(object):
         于是正常窗口也莫名其妙冒出一条横向滚动条。改用 form_builder 按列算出的
         min_width，只有真的放不下才出现滚动。
         """
-        try:
-            need = int(getattr(self.form, "min_width", 0) or 0)
-            # 历史面板有 260px 的最小宽度，窗口变窄时别把它裁掉
-            panel = getattr(self, "_files_panel", None)
-            if panel is not None:
-                try:
-                    if panel.winfo_ismapped():
-                        need += 276
-                except Exception:
-                    pass
-            self.form_canvas.itemconfigure(self._form_win,
-                                           width=max(event.width, need))
-        except Exception:
-            pass
+        self._sync_form_item_width(event.width)
         # 窗口/全屏尺寸变化 → 历史结果框跟着重新定宽（和 KPI 卡同步伸缩）
         self._sync_hist_width(event.width)
         self._schedule_form_reflow(event.width)
+
+    def _sync_form_item_width(self, width=None):
+        """让参数区内容的宽度跟住画布（比最小需求还窄时保持最小宽度，可横向滚动）。
+
+        必须显式同步，不能只靠画布 <Configure>：切工具时画布宽度没变，
+        事件不会再来一次，新建的表单就沿用**上一个工具**算出来的宽度——
+        表现是参数列被压在 190px 最小宽上、右边留一大块空白，或者反过来
+        溢出画布冒出一条横向滚动条。
+        """
+        try:
+            w = int(width or self.form_canvas.winfo_width())
+            if w <= 1:
+                return
+            need = int(getattr(self.form, "min_width", 0) or 0)
+            # 历史面板有自己的最小宽度，别在窄窗口里把它裁掉
+            panel = getattr(self, "_files_panel", None)
+            if panel is not None:
+                try:
+                    if panel.grid_info():
+                        need += panel_target_width(w) + PANEL_GAP
+                except Exception:
+                    pass
+            self.form_canvas.itemconfigure(self._form_win, width=max(w, need))
+        except Exception:
+            pass
 
     def _schedule_form_reflow(self, width):
         """窗口宽度跨越「单列/两列」阈值时，防抖后重排表单。
@@ -2341,10 +2559,11 @@ class MainWindow(object):
         self._reflow_job = None
         try:
             from ui.form_builder import columns_for
-            want = columns_for(len(self.form.params), width)
+            want = columns_for(len(self.form.params), self._form_grid_width(width))
             if int(getattr(self.form, "cols", 1)) == want:
                 # 表单不用重建，但历史结果面板要跟着宽度显示/隐藏
                 self._sync_result_panel(width)
+                self._sync_form_item_width(width)
                 return
             # 重建会丢控件状态，先把当前取值抓出来
             vals = {}
@@ -2356,7 +2575,7 @@ class MainWindow(object):
             for child in self.form_frame.winfo_children():
                 child.destroy()
             self.form = FormBuilder(self.form_frame, self.current_tool.params,
-                                    avail_width=width,
+                                    avail_width=self._form_grid_width(width),
                                     on_device_count=self._on_device_count)
             for k, v in vals.items():
                 if k in self.form.vars:
@@ -2364,6 +2583,10 @@ class MainWindow(object):
                         self.form.vars[k].set(v)
                     except Exception:
                         pass
+            # 重建的表单是全新的控件和 Variable：值恢复后重新套用条件启用，
+            # 并重新注册变更监听（否则重建后改参数不再同步定时快照/联动）
+            self.form.apply_dependencies()
+            self._watch_form_vars()
             self._sync_device_count_from_form()
             self._add_font_row()
             # 重建后定时条和历史结果面板都要重新挂上（否则窗口缩放一次就消失）
@@ -2371,6 +2594,7 @@ class MainWindow(object):
                 self._build_sched_bar(self.current_tool)
             self._build_result_files_panel(self.current_tool)
             self._sync_result_panel(width)
+            self._sync_form_item_width(width)
             self.root.after_idle(self._on_form_inner_configure)
             self.root.after_idle(self._fit_form_pane)
         except Exception:
@@ -2623,7 +2847,15 @@ class MainWindow(object):
         self.set_state(RUNNING)
         self._run_started_at = time.time()
         self._update_kpi_from_engine()
+        # 进度条必须从 0 开始：上一轮跑完是满格 100%，不清零的话
+        # 新任务开始时条子还是满的，看着像已经跑完了
         self.progress_label.configure(text="0/0")
+        self.progress.configure(value=0)
+        try:
+            self.progress_value.configure(text="0%")
+            self.current_label.configure(text="")
+        except Exception:
+            pass
         self._set_path_label(self.engine.output_dir or "")
 
     def on_cancel(self):
@@ -2665,15 +2897,32 @@ class MainWindow(object):
             if len(self.result_view.rows) % 25 == 0:
                 self._update_kpi_from_engine()
         elif value == "chart":
-            # 图表消息：渲染到「图表」标签页并自动切过去
-            self.chart_view.add_figure(payload.get("figure"), payload.get("title", ""))
-            self._select_tab("chart")
+            # 图表消息：渲染到「图表」标签页
+            # 带 key 的走原地更新（同一张 Figure 重画，不销毁控件 → 实时刷新不闪）。
+            # 自动切页只在「本来一张图都没有，现在有了」时做一次：三张图是先后出现的，
+            # 若每张首次出现都切一次，用户在结果页看数据会被反复拽回图表页。
+            key = payload.get("key")
+            if key:
+                had_chart = any(r["visible"] for r in self.chart_view._items)
+                created = self.chart_view.update_figure(
+                    payload.get("figure"), payload.get("title", ""), key,
+                    render=payload.get("render"), raw=payload.get("raw"))
+                if created and not had_chart:
+                    self._select_tab("chart")
+            else:
+                self.chart_view.add_figure(payload.get("figure"), payload.get("title", ""))
+                self._select_tab("chart")
         elif value == "error":
             self.log_view.append("ERROR", payload.get("msg", ""))
             Messagebox.show_error(payload.get("msg", ""), title="任务失败")
         elif value == "done":
             state = self.engine.state
             self.set_state(state)
+            # 进度条 100% 了，「当前」还挂着最后一个目标，像是还在跑
+            try:
+                self.current_label.configure(text="已完成")
+            except Exception:
+                pass
             self._update_kpi_from_engine(done=True)
             # 引擎 stats 为 0 但结果表有行时按行数兜底，避免 KPI 空着
             if not (getattr(self.engine, "stats", None) or {}).get("total"):

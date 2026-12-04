@@ -27,6 +27,14 @@ class ParamSpec:
     # choice 专用：动态选项提供者（渲染表单时调用，返回 [{label,value}]）。
     # 用于选项依赖运行时数据（如历史日期、可选设备名）的场景；返回空则回退 options。
     options_provider: Optional[Callable[[], List[Dict[str, str]]]] = None
+    # 条件启用：{控制参数 key: [允许的 value, ...]}。
+    # 当控制参数当前值不在允许列表里，本参数控件置灰不可操作。
+    # 只影响界面，不影响 get_values() —— 工具自己按控制参数取用对应字段。
+    enabled_when: Optional[Dict[str, List[str]]] = None
+    # 跨列显示：占几列（1 = 常规）。
+    # 内容很长、又没法拆成多个框的输入（如「主机/IP 列表」要塞好几串 IP）用它，
+    # 横跨相邻列，输入框宽度翻倍，内容一眼能看全。
+    span: int = 1
 
 
 class BaseTool(ABC):
@@ -43,6 +51,11 @@ class BaseTool(ABC):
     # 输出标签页声明：result=结果表 chart=图表 log=运行日志 summary=任务摘要
     # 产图工具可去掉 result，纯结果工具可去掉 chart，主窗口据此按需渲染标签页
     output_tabs: List[str] = ["result", "log", "summary"]
+
+    # 是否显示顶部 KPI 条（设备总数/成功/失败/耗时）。
+    # 默认 True 保持现有工具行为；以"目标"而非"设备"为口径的工具（如批量 Ping）
+    # 可设 False，避免把目标数误标成"设备总数"。
+    show_kpi = True
 
     # —— 框架在运行时注入，工具不要直接改 ——
     _load_error: Optional[str] = None

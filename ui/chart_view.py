@@ -14,6 +14,7 @@
 """
 import os
 import re
+import threading
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog
@@ -110,6 +111,26 @@ class ChartView(object):
         # 宽度变化后重算卡片尺寸的防抖任务
         self._size_job = None
         self._title_job = None
+        self._prewarm_matplotlib()
+
+    @staticmethod
+    def _prewarm_matplotlib():
+        """后台预热 matplotlib。
+
+        首次 import matplotlib 要 1s 左右，如果等用户点「运行」时才在图表线程里
+        import，实时图的第一帧会迟到一秒多——看起来就像"点了没反应"。
+        窗口构建时（用户还在选工具/填参数）先把它拉起来，代价是空闲 CPU 一下。
+        只 import 不建控件，所以放在后台线程是安全的。
+        """
+        def _run():
+            try:
+                from matplotlib.figure import Figure            # noqa: F401
+                from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg  # noqa: F401
+            except Exception:
+                pass
+        th = threading.Thread(target=_run, name="mpl-prewarm")
+        th.daemon = True
+        th.start()
 
     # —— 滚轮 ——
     def _on_canvas_configure(self, event):
@@ -252,7 +273,7 @@ class ChartView(object):
 
         rec = {"figure": figure, "title": title, "card": card, "holder": holder,
                "canvas": canvas, "tk": tk_widget, "btn": btn, "label": title_lbl,
-               "visible": False, "expanded": False,
+               "key": "", "visible": False, "expanded": False,
                "nat_w": 0, "nat_h": 0,     # 放大前的基准宽/高（等比放大用）
                "hover_cb": None}
         btn.configure(command=lambda r=rec: self._toggle_expand(r))
@@ -840,6 +861,77 @@ class ChartView(object):
         # 13 张图跑完视图就停在最底部，用户看到的是最后几张的边角。
         self._relayout(reset_view=True)
         self._update_count()
+
+    def update_figure(self, figure, title, key, render=None, raw=None):
+        """主线程调用：按 key 更新图表，**优先原地重画**。返回是否新建了卡片。
+
+        render(fig, raw) 是一个"把数据画进 fig"的回调，由工具提供（如
+        ui.ping_chart.draw_latency）。带 render 时：
+
+        * 已有同 key 卡片 → 只在这个卡片的 Figure 上重画 + `draw_idle()`，
+          **不销毁、不新建任何 Tk 控件**；
+        * 没有卡片 → 先把数据画进新 Figure 再建卡，不会先闪一帧空白图。
+
+        为什么不沿用"销毁旧卡 + 新建 canvas"：实时刷新每 500ms 走一次，
+        整块卡片会被反复重排重绘，肉眼看到的就是「图表一直在闪」。
+        原地重画只动 Figure 里的 artists，控件树一个节点都不变，所以不闪。
+        """
+        if figure is None or not key:
+            return False
+
+        rec = None
+        for item in self._items:
+            if item.get("key") != key:
+                continue
+            if item["figure"] is figure:
+                rec = item
+            else:
+                # 工具换了个新 Figure（重新跑过一轮任务）：旧卡作废
+                try:
+                    item["card"].destroy()
+                except Exception:
+                    pass
+                self._items.remove(item)
+            break
+
+        if rec is None:
+            if render is not None:
+                try:
+                    render(figure, raw)      # 先画好再建卡，首帧就有数据
+                except Exception:
+                    pass
+            rec = self._create(figure, title)
+            if rec is None:
+                return False
+            rec["key"] = key
+            rec["visible"] = True
+            self._relayout(reset_view=False)
+            self._update_count()
+            # 首次建卡时 _create 已按卡片宽度缩放过字号，数据也画好了，无需再画
+            return True
+
+        if render is None:
+            return False
+        try:
+            render(rec["figure"], raw)
+        except Exception:
+            return False
+        # 重画后图里的 Text/Line 全是新对象，旧的基准字号快照（_ntk_scale_origin）
+        # 指向已移除的 artists，必须丢掉重拍，否则字号不再跟随卡片宽度
+        try:
+            if getattr(rec["figure"], "_ntk_scale_origin", None) is not None:
+                del rec["figure"]._ntk_scale_origin
+        except Exception:
+            pass
+        self._apply_scale(rec)
+        if title and title != rec.get("title"):
+            rec["title"] = title
+            self._fit_title(rec)
+        try:
+            rec["canvas"].draw_idle()
+        except Exception:
+            pass
+        return False
 
     def _update_count(self):
         n = sum(1 for r in self._items if r["visible"])

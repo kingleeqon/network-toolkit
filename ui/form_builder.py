@@ -12,8 +12,9 @@
 ttkbootstrap 升级点：
     1. 帮助文本从常驻的第 4 列改为鼠标悬停的 ToolTip，横向空间还给控件
     2. 校验失败提示移到控件正下方，使用主题的 danger 语义色
-    3. 参数多于 4 项时自动双列；否则单列，且每个单元格宽度封顶，
-      避免短表单里输入框被拉成一整条横贯参数区的「长框」
+    3. 列数由「参数区可用宽度 / 最小单元格宽」算出来：窗口越宽列越多，
+       每列等分整行铺满；铺不下才换行。参数很少而窗口很宽时按 CELL_MAX_W
+       封顶，避免单个输入框被拉成一整条横贯参数区的「长框」
     4. choice 类型取值修正：返回 value 而非展示用的 label
 
 对外接口保持不变（ui/main_window.py 依赖）：
@@ -31,12 +32,10 @@ import ttkbootstrap as ttk
 from ttkbootstrap.tooltip import ToolTip
 from typing import Any, Dict, List, Optional, Tuple
 
-# 列数策略：参数多且窗口宽时自动加列，保证一屏能看全（标签置顶后每行更高，
-# 2 列 × 3 行在 1180×760 下放不进参数区，只能靠滚动，体验很差）
-THREE_COLUMN_THRESHOLD = 6
-THREE_COLUMN_MIN_W = 860
-TWO_COLUMN_THRESHOLD = 5
-TWO_COLUMN_MIN_W = 700   # 参数区窄于此宽度就不排两列（否则第二列被切在边缘）
+# 列数策略：**按可用宽度铺满，铺不下才换行**。
+# 原来是按参数数量拍 1/2/3 列，宽窗口下 3 列（每列封顶 320）右边会剩一大片
+# 空白，而参数还得往下滚。现在改成用最小单元格宽度去试：窗口越宽列越多，
+# 列宽等分整行，参数区不再有"右边空着"的情况。
 ASSUMED_WIDE = 1200      # 布局尚未完成（拿不到宽度）时按这个宽度算列数
 
 # 有 help 时在标签后追加的细体提示符（U+2009 细空格 + 问号）
@@ -47,21 +46,48 @@ ENTRY_WIDTH = 22
 COMBO_WIDTH = 20
 SPIN_WIDTH = 12
 WIDGET_MIN_W = 190    # 单元格最小宽度（下拉框/路径框至少能放下内容）
-CELL_MAX_W = 320      # 单元格宽度上限：多余空间让给历史结果面板/留白
+CELL_MAX_W = 320      # 单元格宽度上限：再宽就不铺满，多出来的留白
 COL_GAP = 16          # 列间距
+FORM_PAD = 26         # 卡片左右内边距（含边框），算可用宽度时要扣掉
 
 
-def columns_for(count, width):
-    """按参数数量与可用宽度决定排几列（1 / 2 / 3）。"""
+def _rows(count, cols):
+    """count 个单元格排 cols 列要占几行。"""
+    return (max(1, int(count)) + cols - 1) // max(1, int(cols))
+
+
+def _width_of(width):
+    """把各种来源的宽度值收敛成一个正浮点数（拿不到就用假定宽）。"""
     try:
         w = float(width) if width else ASSUMED_WIDE
     except (TypeError, ValueError):
         w = ASSUMED_WIDE
-    if count >= THREE_COLUMN_THRESHOLD and w >= THREE_COLUMN_MIN_W:
-        return 3
-    if count >= TWO_COLUMN_THRESHOLD and w >= TWO_COLUMN_MIN_W:
-        return 2
-    return 1
+    return w if w > 0 else float(ASSUMED_WIDE)
+
+
+def cell_width(avail, cols):
+    """avail 宽的参数区排 cols 列时，每格能分到多宽（已扣内边距与列间距）。"""
+    c = max(1, int(cols or 1))
+    return (_width_of(avail) - FORM_PAD - (c - 1) * COL_GAP) / float(c)
+
+
+def columns_for(count, width):
+    """按可用宽度算出能并排放下几个最小单元格（不是按参数数量拍脑袋）。
+
+    规则就是「单行铺满，铺不下才换行」：先用 WIDGET_MIN_W 试探，
+    窗口越宽列越多；列数不超过参数总数（3 个参数不该排 4 列空一格）。
+
+    最后一步做行数均衡：6 个参数排 5 列会变成 5+1，退到 3 列就是 3+3。
+    只在「退完行数不增加」时才退，这样每格更宽、排布也更整齐，还不占更多高度。
+    """
+    w = _width_of(width)
+    n = max(1, int(count or 1))
+    usable = max(WIDGET_MIN_W, w - FORM_PAD)
+    fit = int((usable + COL_GAP) // (WIDGET_MIN_W + COL_GAP))
+    cols = max(1, min(n, max(1, fit)))
+    while cols > 1 and _rows(n, cols - 1) == _rows(n, cols):
+        cols -= 1
+    return cols
 
 
 class FormBuilder(object):
@@ -88,7 +114,12 @@ class FormBuilder(object):
         外部要在参数区下面挂东西（如「定时执行」条）时用，
         避免用 pack 与本组件的 grid 混用（tkinter 会直接报错）。
         标签置顶后每个参数占 1 个单元格、1 个 grid 行，不再 ×2。
+        跨列参数（span>1）可能占掉相邻格、行数比 ceil(n/cols) 多，
+        所以用实际排出来的行数，不能再按参数个数算。
         """
+        rows = int(getattr(self, "_row_count", 0) or 0)
+        if rows:
+            return rows
         n = len(self.params)
         if not n:
             return 0
@@ -140,19 +171,37 @@ class FormBuilder(object):
         self.cols = cols
         # two_col 保留给旧调用方（结果面板 / 历史逻辑）判断是否多列
         self.two_col = cols >= 2
+        # 跨列排布：span>1 的参数横跨相邻列（「主机/IP 列表」要塞好几串 IP，
+        # 一格放不下就横跨两列）。列数仍按**参数个数**算，跨列项占掉相邻格，
+        # 放不下就换到下一行——所以行数可能比纯网格多一行。
+        row = 0
+        col = 0
         for index, spec in enumerate(self.params):
-            row = index // cols
-            col = index % cols
+            try:
+                span = int(getattr(spec, "span", 1) or 1)
+            except (TypeError, ValueError):
+                span = 1
+            span = max(1, min(span, cols))
+            if col + span > cols:
+                row += 1
+                col = 0
 
             # 一个参数 = 一个单元格容器（标签 → 控件 → 错误提示纵向排开）。
             # 用独立容器而不是直接往 master 上塞三行，是为了让 grid 行号
             # 只跟「第几个参数」有关，footer_row() 和外部挂的定时条才算得准。
-            cell = ttk.Frame(self.master, width=CELL_MAX_W)
-            # sticky="w" 而不是 "ew"：单元格保持 320px 上限，不跟着
-            # 参数区的整幅宽度被拉长；内部控件仍 sticky="ew" 撑满该单元格
-            cell.grid(row=row, column=col, sticky="w",
-                      padx=(0 if col == 0 else COL_GAP, 0), pady=(0, 7))
+            cell = ttk.Frame(self.master)
+            # sticky="nsew"：水平撑满整列（列再等分整行 → 参数区铺满不留空位），
+            # 垂直也用 n 顶住：单元格一旦垂直居中，同一行里高矮不一的单元格
+            # （比如多了「已加载 N 台」那行的清单输入框）标签就会错开，
+            # 右侧历史面板写的是 sticky="new"，也会跟标签对不齐。
+            # 跨列项右边若还有列，要补一段列间距，否则它会紧贴下一列；
+            # 普通单元格保持「间隙靠下一列左边」的老规矩（列宽不变、间距不变）
+            pad_l = 0 if col == 0 else COL_GAP
+            pad_r = COL_GAP if (span > 1 and col + span < cols) else 0
+            cell.grid(row=row, column=col, columnspan=span, sticky="nsew",
+                      padx=(pad_l, pad_r), pady=(0, 7))
             cell.columnconfigure(0, weight=1)
+            col += span
 
             label_text = spec.label + (" *" if spec.required else "")
             if spec.help:
@@ -182,21 +231,44 @@ class FormBuilder(object):
             err.grid_remove()
             self.error_labels[spec.key] = err
 
-        # 先清掉列数重排前残留的权重/最小宽（3 列→1 列时旧的第 3 列
+        # 实际排了多少行（跨列项可能让行数比 ceil(n/cols) 多）
+        self._row_count = row + 1 if self.params else 0
+
+        # 先清掉列数重排前残留的权重/最小宽/uniform（3 列→1 列时旧的第 3 列
         # 还留着 weight=2，会把剩余宽度吞掉一半变成死空白）。
-        for c in range(6):
-            self.master.columnconfigure(c, weight=0, minsize=0)
-        # 参数列不再分摊剩余宽度（weight=1 会把单列表单的输入框拉成 1000px+）。
-        # 第 cols 列留给「历史结果」面板，第 cols+1 列是留白；
-        # 面板列的 minsize 由 main_window._sync_hist_width 按窗口宽度动态设置，
-        # 让面板和 KPI 卡一样随窗口/全屏等比伸缩，留白列吃掉其余空间。
-        # 没有结果面板的工具这里保持 cols 列 0 权重、留白吃满，不会变长条。
-        for c in range(cols):
-            self.master.columnconfigure(c, weight=0, minsize=WIDGET_MIN_W)
+        # uniform 必须一起清：它一旦残留，后来被当成「历史面板列」的那一列
+        # 也会被算进等分组，整行所有列被拉到同一个宽度（实测 reqwidth 冲到 1900+
+        # 而窗口只有 740，于是全部被压回最小宽、右边剩一大片）。
+        # 清理范围要覆盖「上一次的列数」：从 8 列缩到 4 列时，旧的面板列/留白列
+        # 在第 8、9 列，只清前 8 列会把它留下的 minsize 变成右侧一段死空白。
+        prev_cols = int(getattr(self.master, "_form_cols_last", 0) or 0)
+        self.master._form_cols_last = max(prev_cols, cols)
+        for c in range(max(prev_cols, cols) + 3):
+            self.master.columnconfigure(c, weight=0, minsize=0, uniform="")
+        # 参数列怎么分配宽度：
+        #   多列 → 一律等分整行铺满（每格最多半行/三分之一行，不会变形成长条）；
+        #   单列 → 按 CELL_MAX_W 封顶，多出来的留在右侧：一个输入框横贯整行
+        #          真的像一条长条，短表单尤其难看。
+        share = cell_width(self.avail_width, cols)
+        self.fill_row = cols > 1 or share <= CELL_MAX_W
+        if self.fill_row:
+            # minsize 用最小单元格宽：参数区窄于「最小宽×列数」时按最小宽排，
+            # 由参数区自己的横向滚动条兜底，而不是把格子压到放不下内容
+            for c in range(cols):
+                self.master.columnconfigure(c, weight=1, uniform="formcol",
+                                            minsize=WIDGET_MIN_W)
+        else:
+            for c in range(cols):
+                self.master.columnconfigure(c, weight=0, minsize=CELL_MAX_W,
+                                            uniform="")
+        # 第 cols 列留给「历史结果」面板（minsize 由 main_window._sync_hist_width
+        # 按窗口宽度动态设置），第 cols+1 列是留白列：
+        # 铺满模式下它不参与分空间（weight=0），否则会把参数列挤回来。
+        self.spacer_weight = 0 if self.fill_row else 1
         self.master.columnconfigure(cols, weight=0, minsize=0)
-        self.master.columnconfigure(cols + 1, weight=1, minsize=0)
+        self.master.columnconfigure(cols + 1, weight=self.spacer_weight, minsize=0)
         # 排布所需的最小宽度：参数区比它还窄时才需要横向滚动
-        self.min_width = cols * CELL_MAX_W + (cols - 1) * COL_GAP + 26
+        self.min_width = cols * WIDGET_MIN_W + (cols - 1) * COL_GAP + FORM_PAD
 
     def _make_widget(self, cell, spec, var):
         if spec.type == "int":
@@ -418,6 +490,36 @@ class FormBuilder(object):
         return values
 
     # —— 状态 ——
+    def set_param_enabled(self, key, enabled):
+        """启用/禁用单个参数控件（含其内部 Entry/Button）。"""
+        widget = self.widgets.get(key)
+        if widget is None:
+            return
+        self._apply_state(widget, "normal" if enabled else "disabled")
+
+    def apply_dependencies(self):
+        """按 ParamSpec.enabled_when 置灰不适用的输入控件。
+
+        典型场景：输入模式选择"单主机"时，多主机/网段/设备清单三个输入框
+        禁用，避免"填了却不知道哪个生效"。只改控件状态，不改变量值。
+        """
+        for spec in self.params:
+            deps = getattr(spec, "enabled_when", None)
+            if not deps:
+                continue
+            ok = True
+            for control_key, allowed in deps.items():
+                var = self.vars.get(control_key)
+                if var is None:
+                    continue
+                label = str(var.get() or "")
+                # choice 的 var 存的是显示文本，映射回 value 再比
+                value = self._choice_map.get(control_key, {}).get(label, label)
+                if value not in (allowed or []):
+                    ok = False
+                    break
+            self.set_param_enabled(spec.key, ok)
+
     def set_enabled(self, enabled):
         state = "normal" if enabled else "disabled"
         for spec in self.params:
@@ -425,6 +527,10 @@ class FormBuilder(object):
             if widget is None:
                 continue
             self._apply_state(widget, state)
+        # 主窗口切工具/任务状态变化时会整体 set_enabled(True)，
+        # 恢复后要重新套用条件启用，否则模式锁又被全部解锁
+        if enabled:
+            self.apply_dependencies()
 
     def _apply_state(self, widget, state):
         # 仅对容器 Frame 递归；叶子控件（Entry/Combobox/Spinbox/Button）直接 configure。
