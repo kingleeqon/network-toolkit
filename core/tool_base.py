@@ -57,6 +57,11 @@ class BaseTool(ABC):
     # 可设 False，避免把目标数误标成"设备总数"。
     show_kpi = True
 
+    # 功能是否已完善可用。尚未完成的工具设 True：侧栏点击时只弹提示，
+    # 不切换工作区（见 MainWindow._on_nav_click），避免用户误以为能跑。
+    # 默认 False，已交付工具不用改。
+    wip = False
+
     # —— 框架在运行时注入，工具不要直接改 ——
     _load_error: Optional[str] = None
 

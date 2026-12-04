@@ -49,7 +49,7 @@ def _iter_tool_modules(tools_dir):
 
 
 # 左侧工具树的分类显示顺序（未列出的排在后面，按名称排）
-CATEGORY_ORDER = ["采集分析类", "会话管理类", "解析类", "检查类", "工具类", "示例"]
+CATEGORY_ORDER = ["采集分析类", "检测类", "会话管理类", "解析类", "检查类", "工具类", "示例"]
 
 
 class Registry:

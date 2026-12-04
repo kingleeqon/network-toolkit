@@ -1944,7 +1944,7 @@ class MainWindow(object):
                         pass
                 for w in (row, bar, mark, name):
                     w.bind("<Button-1>",
-                           lambda e, tid=t.id: self.on_select_tool(tid))
+                           lambda e, tid=t.id: self._on_nav_click(tid))
                 self._nav_items[t.id] = (row, bar, name, mark)
                 shown += 1
 
@@ -1972,6 +1972,20 @@ class MainWindow(object):
             self.root.after_idle(self._on_nav_inner_configure)
         except Exception:
             pass
+
+    def _on_nav_click(self, tool_id):
+        """侧栏点击入口：未完善的工具只提示，不切换工作区。
+
+        拦截放在这里而不是 on_select_tool 里：程序内部调用 on_select_tool
+        （恢复上次工具、测试脚本）不受影响，只有用户点侧栏才会弹窗。
+        """
+        tool = self.registry.get(tool_id) if tool_id else None
+        if tool is not None and getattr(tool, "wip", False):
+            Messagebox.show_info(
+                "「%s」功能还在开发中，敬请期待。" % tool.name,
+                title="功能开发中", parent=self.root)
+            return
+        self.on_select_tool(tool_id)
 
     def on_select_tool(self, tool_id=None, _event=None):
         """选中工具（导航项点击时传入 tool_id 字符串）。

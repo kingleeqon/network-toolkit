@@ -13,6 +13,7 @@ class IpCalcTool(BaseTool):
     name = "IP/CIDR转换计算"
     version = "1.0.0"
     category = "工具类"
+    wip = True  # 功能还在开发中
     description = "批量把「IP 掩码」或「IP/CIDR」转换为 CIDR 格式并计算网络地址"
 
     params = [

@@ -12,6 +12,7 @@ class SessionExtractTool(BaseTool):
     name = "会话信息提取"
     version = "1.0.0"
     category = "解析类"
+    wip = True  # 功能还在开发中
     description = "从 SecureCRT .ini 会话文件提取 Username/Hostname 等信息，导出 Excel"
 
     params = [

@@ -15,6 +15,7 @@ class ZteCheckTool(BaseTool):
     name = "中兴交换机合规检查"
     version = "1.0.0"
     category = "检查类"
+    wip = True  # 功能还在开发中
     description = "检查中兴交换机接口描述规范与 SNMP 配置合规性"
 
     params = [

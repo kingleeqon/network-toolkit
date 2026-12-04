@@ -21,6 +21,7 @@ class IpExtractTool(BaseTool):
     name = "接口IP/管理口提取"
     version = "1.0.0"
     category = "解析类"
+    wip = True  # 功能还在开发中
     description = "离线解析设备配置文件，提取接口IP/CIDR、VRRP网关或管理口/环回口地址，导出 Excel"
 
     params = [

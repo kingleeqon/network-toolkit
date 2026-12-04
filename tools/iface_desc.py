@@ -33,6 +33,7 @@ class IfaceDescTool(BaseTool):
     name = "接口描述采集"
     version = "1.0.0"
     category = "采集分析类"
+    wip = True  # 功能还在开发中
     description = "批量采集设备接口描述（聚合口），导出 Excel"
 
     params = [

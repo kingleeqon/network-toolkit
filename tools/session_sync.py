@@ -19,6 +19,7 @@ class SessionSyncTool(BaseTool):
     name = "会话配置同步"
     version = "1.0.0"
     category = "会话管理类"
+    wip = True  # 功能还在开发中
     description = "从基准 .ini 复制密码/登录脚本等配置项到批量会话文件（改前自动备份）"
 
     params = [

@@ -15,6 +15,7 @@ class SessionRenameTool(BaseTool):
     name = "会话Hostname修改"
     version = "1.0.0"
     category = "会话管理类"
+    wip = True  # 功能还在开发中
     description = "按清单批量修改 SecureCRT 会话文件的 Hostname（改前自动备份）"
 
     params = [
