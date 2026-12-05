@@ -19,9 +19,37 @@ Figure** 上重画，由 ChartView 原地 `draw_idle()`。不要每帧新建 Fig
 _CN_FONTS = ["Microsoft YaHei", "SimHei", "SimSun", "KaiTi", "DengXian"]
 _MAX_POINTS = 500
 # 多目标时最多画几条线/几根柱（图例和颜色循环都撑不住更多）
-MAX_LEGEND = 8
+MAX_LEGEND = 6            # 图例最多 6 条 + 省略号（多了会撑出图表底部）
 # 无回包目标（100% 丢包）在延迟图里的标记色
 _NO_REPLY_COLOR = "#e05c5c"
+
+
+def _tight_layout_safe(fig):
+    """只在首次布局时跑 tight_layout。
+
+    ChartView._apply_scale 会按标签 bbox 算出精确边距并给 Figure 上锁；
+    之后每次 render 若还跑 tight_layout，就会把算好的边距重置成错误值
+    （中文竖排的「丢包率 (%)」会被切掉）。尺寸变化时由 ChartView 解锁。
+    """
+    if getattr(fig, "_ntk_margin_lock", False):
+        return
+    try:
+        fig.tight_layout(pad=1.6)
+    except Exception:
+        pass
+
+
+def _integer_xaxis(ax):
+    """包序号必须是整数刻度：matplotlib 默认会挑 0/2.5/5/7.5 这种间隔，
+    看起来像"0.5 个包"，用户看到会以为数据错了。"""
+    try:
+        from matplotlib.ticker import MaxNLocator, FormatStrFormatter
+        ax.xaxis.set_major_locator(MaxNLocator(integer=True, nbins=10))
+        ax.xaxis.set_major_formatter(FormatStrFormatter("%d"))
+        # MaxNLocator 会把范围往左扩一格（出现 -3 这种刻度），包序号从 0 起
+        ax.set_xlim(left=0)
+    except Exception:
+        pass
 
 
 def _split_latency(raw):
@@ -122,7 +150,8 @@ def draw_latency(fig, raw):
             pass
         has_data = True
     ax.set_xlabel("包序号")
-    ax.set_ylabel("RTT (ms)")
+    ax.set_ylabel("RTT (ms)", labelpad=8)
+    _integer_xaxis(ax)
     title = "延迟走势%s" % ("（已降采样）" if truncated else "")
     if no_reply:
         # 图内也写一句：卡片标题在图外，用户盯着图看时更容易注意到少了曲线
@@ -131,14 +160,20 @@ def draw_latency(fig, raw):
     ax.set_title(title, fontsize=10)
     ax.grid(True, alpha=0.3)
     if has_data:
-        # 多目标时只给前 8 个上图例，避免小卡片里图例盖住曲线
-        # （matplotlib 3.11 的 legend 没有 max_items，只能自己切，且两边必须等长）
+        # 多目标时图例封顶 6 条：卡片只有 200~520px 高，9~10 行图例
+        # 就算字号不放大也会撑出底部（用户看到"右边往下穿"）。
+        # 完整目标列表在结果表里，图上只标前几个代表色。
         handles, labels = ax.get_legend_handles_labels()
         if len(labels) > MAX_LEGEND:
             handles = handles[:MAX_LEGEND] + [handles[0]]
             labels = labels[:MAX_LEGEND] + ["…"]
-        ax.legend(handles, labels, loc="upper right", fontsize=8)
-    fig.tight_layout()
+        # 矮画布下纵向堆叠 5 行就会穿出图表底部，改成上方横排 3 列，
+        # 无论窗口多矮都只占一两行
+        ax.legend(handles, labels, loc="upper center",
+                  bbox_to_anchor=(0.5, 1.02), ncol=3,
+                  fontsize=8, framealpha=0.85, borderpad=0.3,
+                  labelspacing=0.2, columnspacing=0.8)
+    _tight_layout_safe(fig)
     return fig
 
 
@@ -153,11 +188,11 @@ def draw_loss(fig, loss_by_target):
         ax.bar(range(len(items)), [v for _, v in items], color="#d9534f", alpha=0.85)
         ax.set_xticks(range(len(items)))
         ax.set_xticklabels([k for k, _ in items], rotation=30, ha="right", fontsize=8)
-    ax.set_ylabel("丢包率 (%)")
+    ax.set_ylabel("丢包率 (%)", labelpad=8)
     ax.set_ylim(0, 100)
     ax.set_title("丢包率对比")
     ax.grid(True, axis="y", alpha=0.3)
-    fig.tight_layout()
+    _tight_layout_safe(fig)
     return fig
 
 
@@ -177,7 +212,8 @@ def draw_detail(fig, result):
                getattr(result, "rtt_avg", 0.0) or 0.0))
     ax.set_title(text, fontsize=9)
     ax.set_xlabel("包序号")
-    ax.set_ylabel("RTT (ms)")
+    ax.set_ylabel("RTT (ms)", labelpad=8)
+    _integer_xaxis(ax)
     ax.grid(True, alpha=0.3)
-    fig.tight_layout()
+    _tight_layout_safe(fig)
     return fig

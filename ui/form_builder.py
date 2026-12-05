@@ -65,6 +65,17 @@ def _width_of(width):
     return w if w > 0 else float(ASSUMED_WIDE)
 
 
+def grid_units(params):
+    """参数按 span 展开后占的总格数（跨列项算多格）。"""
+    n = 0
+    for spec in params or []:
+        try:
+            n += max(1, int(getattr(spec, "span", 1) or 1))
+        except (TypeError, ValueError):
+            n += 1
+    return max(1, n)
+
+
 def cell_width(avail, cols):
     """avail 宽的参数区排 cols 列时，每格能分到多宽（已扣内边距与列间距）。"""
     c = max(1, int(cols or 1))
@@ -167,7 +178,9 @@ class FormBuilder(object):
 
     # —— 渲染 ——
     def _build(self):
-        cols = columns_for(len(self.params), self.avail_width)
+        # 列数按「跨列后的总格数」算：跨列项占 2 格，若仍按参数个数算列数，
+        # 总格数就比列数多，会白白多排一行——参数区一高，图表输出区就被压没。
+        cols = columns_for(grid_units(self.params), self.avail_width)
         self.cols = cols
         # two_col 保留给旧调用方（结果面板 / 历史逻辑）判断是否多列
         self.two_col = cols >= 2
@@ -413,6 +426,21 @@ class FormBuilder(object):
             pass
 
     # —— 校验与取值 ——
+    def _disabled_by_dependency(self, spec):
+        """该参数是否被 enabled_when 置灰（不适用）。"""
+        deps = getattr(spec, "enabled_when", None)
+        if not deps:
+            return False
+        for control_key, allowed in deps.items():
+            var = self.vars.get(control_key)
+            if var is None:
+                continue
+            label = str(var.get() or "")
+            value = self._choice_map.get(control_key, {}).get(label, label)
+            if value not in (allowed or []):
+                return True
+        return False
+
     def validate(self):
         """返回 (ok, errors)；errors 为 (key, 文案) 列表。"""
         errors = []
@@ -424,6 +452,10 @@ class FormBuilder(object):
                 pass
 
         for spec in self.params:
+            # 置灰的参数不参与校验：指定包数模式下「持续时长」是灰的，
+            # 用户之前清空过它就不该再报「持续时长 必须为整数」
+            if self._disabled_by_dependency(spec):
+                continue
             value = self.vars[spec.key].get()
             if spec.type == "bool":
                 continue
@@ -497,12 +529,22 @@ class FormBuilder(object):
             return
         self._apply_state(widget, "normal" if enabled else "disabled")
 
-    def apply_dependencies(self):
+    def apply_dependencies(self, clear_disabled=False):
         """按 ParamSpec.enabled_when 置灰不适用的输入控件。
 
         典型场景：输入模式选择"单主机"时，多主机/网段/设备清单三个输入框
-        禁用，避免"填了却不知道哪个生效"。只改控件状态，不改变量值。
+        禁用，避免"填了却不知道哪个生效"。
+
+        clear_disabled=True 时，额外把"本次从启用变成禁用"的输入框清空
+        （用户切模式留下的旧值会误导：明明切到多主机了，「主机或IP」还
+        填着 1.1.1.1）。只在用户改了参数时传 True；切工具/恢复缓存时
+        保持 False，否则刚恢复的值会被当成"不适用"清掉。
         """
+        if getattr(self, "_clearing", False):
+            return                      # 清空变量会再触发一次回调，防递归
+        prev = getattr(self, "_enabled_state", {})
+        now = {}
+        to_clear = []
         for spec in self.params:
             deps = getattr(spec, "enabled_when", None)
             if not deps:
@@ -518,7 +560,20 @@ class FormBuilder(object):
                 if value not in (allowed or []):
                     ok = False
                     break
+            now[spec.key] = ok
             self.set_param_enabled(spec.key, ok)
+            if clear_disabled and prev.get(spec.key, True) and not ok:
+                to_clear.append(spec.key)
+        self._enabled_state = now
+        if to_clear:
+            self._clearing = True
+            try:
+                for key in to_clear:
+                    var = self.vars.get(key)
+                    if isinstance(var, tk.StringVar):
+                        var.set("")
+            finally:
+                self._clearing = False
 
     def set_enabled(self, enabled):
         state = "normal" if enabled else "disabled"

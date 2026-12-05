@@ -132,10 +132,20 @@ class PingCheckTool(BaseTool):
         def warn(msg):
             ctx.log(msg, level="WARN")
 
+        # 设备清单模式：Ping 只用 IP，不需要 SSH 凭证。通用加载器会强制要求
+        # 「凭证」列，否则整份清单 0 台、任务直接 FAILED —— 对纯网络检测是
+        # 无意义的前置条件。这里给一个占位默认引用绕开凭证校验；采集/备份等
+        # 真正需要登录的工具仍走 ctx.load_devices 的严格校验。
+        load_devices = None
+        if target_mode == "设备清单":
+            def load_devices(path):
+                from infra.device_loader import load_devices as _load
+                devices, errors = _load(path, default_credential_ref="default")
+                for e in errors:
+                    warn("清单异常：%s" % e)
+                return devices
         try:
-            targets = parse_targets(
-                params, load_devices=ctx.load_devices if target_mode == "设备清单" else None,
-                warn=warn)
+            targets = parse_targets(params, load_devices=load_devices, warn=warn)
         except ValueError as exc:
             emit("error", {"msg": str(exc)})
             return
@@ -152,19 +162,29 @@ class PingCheckTool(BaseTool):
         # —— 引擎选择与自动降级 ——
         preferred = str(params.get("engine") or "系统ping")
         fallback = "pythonping" if preferred == "系统ping" else "系统ping"
-        runner = None
-        try:
-            runner = build_engine(preferred)
-        except DependencyMissing as exc:
-            warn("%s 引擎不可用：%s，尝试切换 %s" % (preferred, exc, fallback))
-        if runner is None:
+
+        def try_engine(name):
+            """构造 + 依赖预检；不可用返回 None（而不是留到 probe 时才炸）。"""
             try:
-                runner = build_engine(fallback)
-                preferred = fallback
+                eng = build_engine(name)
+                # 兼容旧版/第三方/测试用引擎：没有预检方法就当作可用
+                check = getattr(eng, "check_available", None)
+                if check is not None and not check():
+                    raise DependencyMissing("%s 引擎依赖未安装" % eng.name)
+                return eng
+            except DependencyMissing:
+                return None
+
+        runner = try_engine(preferred)
+        if runner is None:
+            fallback_runner = try_engine(fallback)
+            if fallback_runner is not None:
                 emit("log", {"level": "WARN",
-                             "msg": "%s 引擎不可用，已切换 %s" % (params.get("engine"), fallback)})
-            except DependencyMissing as exc:
-                emit("error", {"msg": "两个 Ping 引擎都不可用：%s" % exc})
+                             "msg": "%s 引擎不可用，已切换 %s" % (preferred, fallback)})
+                preferred = fallback
+                runner = fallback_runner
+            else:
+                emit("error", {"msg": "两个 Ping 引擎都不可用，请检查依赖"})
                 return
 
         ctx.log("开始 Ping 检测：%d 个目标，模式=%s，引擎=%s"

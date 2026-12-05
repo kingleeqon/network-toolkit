@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """图表预览组件（内嵌 matplotlib，网格卡片 + 单图放大 + 悬浮取值）。
 
-布局：一行固定 3 个卡片，等分铺满整行（宽度变化时高度同步按比例变，图不变形），
-      纵向滚动。只有 1 张图时也占 1/3 宽，不拉满整行。
-放大：点卡片右上角 ⤢，该卡片宽、高同时放大 1.9 倍（等比，长宽比不变），
-      在自己那一行居中显示；点 ⤡ 还原。
+布局：**一行一张卡片，铺满整行**（用户 2026-12-04 明确要求），纵向滚动。
+      卡片宽度跟着输出区宽度走，高度按宽度的固定比例算，避免图被拉扁。
+放大：点卡片右上角 ⤢，该卡片高度放大 1.9 倍（宽度本来就已经铺满整行），
+      点 ⤡ 还原。
 悬浮：鼠标移到图上显示该点/该条的数值（tooltip），数据由工具通过
       figure._ntk_hover 提供，缺省则该图无悬浮提示。
 
@@ -22,18 +22,19 @@ import ttkbootstrap as ttk
 from ttkbootstrap.dialogs import Messagebox
 from ttkbootstrap.tooltip import ToolTip
 
-GRID_COLS = 3            # 一行固定 3 个，等分铺满整行（不随窗口宽度变列数）
+GRID_COLS = 1            # 一行一张图，铺满整行（用户明确要求）
 CARD_PAD = 4             # 卡片间距
-# 卡片高度按用户给的两个基准点线性插值（含 50px 标题行）：
-#   默认窗口 416 × 588、全屏 904 × 1158  →  画布高 = 宽 × 1.168 + 56
-# 用"高 = 宽 × 固定比例"去套的话，这两点一个都落不准（588/416=1.41、1158/904=1.28，
-# 不是同一个比例），所以按两点连线算，宽度落在这两处时尺寸分毫不差。
-CARD_SLOPE = 1.168       # 画布高 = 宽 × SLOPE + BASE
+# 单列铺满后卡片宽度接近整块输出区（770~1600px）。原来的 1.168 斜率是按
+# 三列小卡片（416×588 / 904×1158）校准的，单列下会算出 950~1900px 高，
+# 一张图要滚三屏；改成 0.42 并封顶 520px，宽度铺满、一屏能看完整张图。
+CARD_SLOPE = 0.42        # 画布高 = 宽 × SLOPE + BASE
 CARD_BASE = 56
 CARD_H_MIN = 300         # 卡片高度下限（窗口很窄时别压成一条）
-CARD_H_MAX = 1600        # 绝对上限（防极端宽高比窗口把单卡拉到离谱）
+CARD_H_MAX = 520         # 单列铺满时的高度上限：再高就变成一屏只看到半张图
 CARD_HEIGHT = 410        # 画布尚未拿到真实宽度时的兜底高度（不随 DPI 推算，见 _create）
-REF_WIDTH = 270.0        # 卡片设计基准宽：图内字号按「实际宽 / 基准宽」等比缩放
+REF_WIDTH = 700.0        # 单列铺满后的基准宽：图内字号按「实际宽 / 基准宽」缩放
+SCALE_MIN = 0.7          # 字号缩放下限（窄窗口时别把字缩到看不清）
+SCALE_MAX = 1.8          # 字号缩放上限（铺满整行时别把字放大到 4 倍撑出画布）
 EXPORT_DPI = 150         # 导出清晰度下限
 EXPORT_TARGET_PX = 1600  # 导出图目标像素宽（按实际英寸反推 dpi）
 EXPAND_SCALE = 1.9       # 放大：宽、高同乘这个倍数（等比，长宽比保持不变）
@@ -167,8 +168,17 @@ class ChartView(object):
             self._apply_size(rec)
             # 基准宽变了，字号要跟着重算（_ks 是上一次实际用的总倍数）
             bw = float(self._base_size(rec)[0])
-            want = float(rec.get("_k") or 1.0) * self._font_scale * (bw / REF_WIDTH)
-            if before is None or abs(before - want) > 0.005:
+            want = max(SCALE_MIN, min(SCALE_MAX,
+                      float(rec.get("_k") or 1.0) * self._font_scale * (bw / REF_WIDTH)))
+            # 字号没变也要重排：收起参数/全屏时 Figure 尺寸变了，
+            # 旧边距在新画布上会裁掉标签（实测丢包率图 x0=-26px）。
+            # 比较 Figure 尺寸而不是 winfo：Tk 的 configure 是异步的，
+            # winfo 此刻可能还是旧值，会漏掉这次重排。
+            fig = rec["figure"]
+            cur_size = (round(fig.bbox.width), round(fig.bbox.height))
+            size_changed = rec.get("_layout_size") != cur_size
+            rec["_layout_size"] = cur_size
+            if before is None or abs(before - want) > 0.005 or size_changed:
                 self._apply_scale(rec)
 
     def _bind_wheel(self, _e=None):
@@ -528,15 +538,13 @@ class ChartView(object):
 
     # —— 放大 / 缩小 ——
     def _toggle_expand(self, rec):
-        """原地等比放大/还原：宽和高同乘 EXPAND_SCALE，长宽比一点不变。
+        """放大/还原：宽度保持铺满整行，高度乘 EXPAND_SCALE。
 
-        之前只让卡片跨满整行（宽变约 3 倍）而高度只长 1.9 倍，
-        x 轴被横向拉长、内容变形——用户看到的就是"只往两边拉长"。
-        现在：放大后宽度 = 放大前宽度 × 1.9，高度 = 放大前高度 × 1.9，
-        图像内容是同一张图的等比放大版。
+        单列布局下卡片已经占满整行宽度，再放大宽度只会被视口缩回去，
+        等于没放大；所以放大体现在高度上，多出来的部分靠滚动看。
         """
         if not rec["expanded"]:
-            # 记下放大前的基准尺寸（此时卡片还在正常的 1/3 格子里）
+            # 记下放大前的基准尺寸（宽度此时已经铺满整行）
             w, h = self._base_size(rec)
             rec["nat_w"], rec["nat_h"] = w, h
         rec["expanded"] = not rec["expanded"]
@@ -594,6 +602,18 @@ class ChartView(object):
             except Exception:
                 w = 0
         if w <= 1:
+            # 图表 tab 还没显示时 _canvas 宽度是 1，但父容器（TabView.body）
+            # 已经按窗口宽度布局好了，用它的宽度才不会让首帧按兜底小尺寸
+            # 定好卡片/边距、之后一直裁标签。
+            for parent in (getattr(self, "frame", None),
+                           getattr(self, "outer", None)):
+                try:
+                    if parent is not None and parent.winfo_width() > 1:
+                        w = parent.winfo_width()
+                        break
+                except Exception:
+                    pass
+        if w <= 1:
             w = GRID_COLS * CARD_HEIGHT        # 完全没布局：按兜底比例给个合理值
         usable = w - 2 * GRID_COLS * CARD_PAD - 8
         return max(120, int(usable / GRID_COLS))
@@ -601,12 +621,22 @@ class ChartView(object):
     def _height_for(self, width):
         """由宽度折算卡片画布高度（不含 50px 标题行）。
 
-        按用户给的基准点连线：整卡宽 416 → 画布高 538（整卡 588）、
-        整卡宽 904 → 画布高 1108（整卡 1158）。**不掺任何视口判断**——
-        只要高度不纯粹由宽度决定，窗口一变长宽比就漂，图就会被拉扁。
+        单列铺满后卡片宽度接近整块输出区（约 770~1600px），还沿用原来的
+        「高 = 宽 × 1.168 + 56」会算出 950~1900px 高——一张图就要滚三屏，
+        用户看到的就是「图很大但什么也看不全」。改成斜率 0.42 的温和比例，
+        并封顶 520px：宽度铺满、高度适中，一屏能看完整张图。
         """
         h = int(round(width * CARD_SLOPE + CARD_BASE))
-        return int(max(CARD_H_MIN, min(CARD_H_MAX, h)))
+        # 单列铺满后，宽度撑满整行；高度再按宽度算就会超出可视区一大截，
+        # 用户看到的是「一行一张图，但一张图只能看到顶上一条」。
+        # 用可视区高度兜住：一张图尽量一屏看得完，多出来的靠滚动。
+        try:
+            vh = int(self._canvas.winfo_height())
+            if vh > 120:
+                h = min(h, max(180, vh - 40))
+        except Exception:
+            pass
+        return int(max(180, min(CARD_H_MAX, h)))
 
 
     def _base_size(self, rec):
@@ -621,35 +651,38 @@ class ChartView(object):
         return w, self._height_for(w)
 
     def _apply_size(self, rec):
-        """按基准宽高 × 放大倍数 × 字号比例，定卡片容器与画布的像素尺寸。
+        """定卡片容器与画布的像素尺寸。
 
-        容器 holder 关掉了 pack_propagate，宽高只认这里设的值，
-        所以**宽和高必须在同一个地方一起算**；只改其中一个，
-        表现出来就是"只往两边拉长"或"只往上下拉长"。
+        容器 holder 关掉了 pack_propagate，宽高只认这里设的值。
+        单列铺满后宽度就是整行宽，**放大只加高度**：原来的做法是宽高同乘
+        1.9，宽度立刻超出视口被等比缩回去，等于什么都没放大。
         """
         try:
             bw, bh = self._base_size(rec)
             fscale = max(1.0, float(self._font_scale))   # 字号变大要给字留出高度
-            # 放大倍数：宽、高用**同一个** k，长宽比才不变。
-            # 不要把 k 压到"刚好塞进可视区"——那会只剩 1.1 倍，用户会以为没放大；
-            # 超出视口的部分靠滚动看，参数区也会自动让位（见 on_expand）。
             k = EXPAND_SCALE if rec["expanded"] else 1.0
-            w = max(140, int(round(bw * k)))
-            h = max(120, int(round(bh * fscale * k)))
-            # 放大后可能比可视区还宽（窗口被缩小时），按同一比例缩回去，
-            # 比例不变所以图不变形，只是没有铺出去那么宽
-            try:
-                vw = int(self._canvas.winfo_width())
-            except Exception:
-                vw = 0
-            if vw > 60 and w > vw - 10:
-                s = (vw - 10) / float(w)
-                w = int(w * s)
-                h = max(120, int(h * s))
-            inner_w = max(120, w - 8)      # 减掉卡片左右内边距
-            rec["_k"] = k                  # 字号/线宽按同一个倍数走，否则字会撑出卡片
+            w = max(140, int(round(bw)))                 # 宽度始终铺满整行
+            h = max(120, int(round(bh * fscale * k)))    # 放大 = 加高，靠滚动看
+            inner_w = max(120, w - 8)                    # 减掉卡片左右内边距
+            rec["_k"] = 1.0              # 字号不变（宽度没变，放大字号会撑出卡片）
             rec["holder"].configure(width=inner_w, height=h)
             rec["tk"].configure(width=inner_w, height=h)
+            # **Figure 尺寸必须跟着 Tk 画布走**：工具建图时用的是默认 7.2×3.2
+            # 英寸（720×320px），而单列铺满后卡片是 1081×200 这种宽扁比例；
+            # 不改 Figure 尺寸的话，tight_layout 按 320px 高算的边距在 200px
+            # 的画布上就装不下，纵轴标题和底部 IP 标签会被裁掉半截。
+            try:
+                fig = rec["figure"]
+                dpi = float(getattr(fig, "dpi", 100) or 100)
+                fig.set_size_inches(max(2.0, inner_w / dpi),
+                                    max(1.2, h / dpi), forward=False)
+            except Exception:
+                pass
+            # Figure 尺寸变了，解锁让下一帧重新按实际 bbox 算边距
+            try:
+                rec["figure"]._ntk_margin_lock = False
+            except Exception:
+                pass
             self._schedule_title_fit()
         except Exception:
             pass
@@ -717,10 +750,49 @@ class ChartView(object):
             bw = float(self._base_size(rec)[0])
             k = float(rec.get("_k") or (EXPAND_SCALE if rec["expanded"] else 1.0))
             k = k * self._font_scale * (bw / REF_WIDTH)
+            # 单列铺满后卡片宽是旧基准的 4 倍，不封顶就把 7pt 标题放大到
+            # 28pt，直接撑出画布（用户看到的是「字巨大、图被裁掉一半」）
+            k = max(SCALE_MIN, min(SCALE_MAX, k))
         except Exception:
             k = self._font_scale
         rec["_ks"] = k
         self._scale_figure(rec["figure"], k)
+        # 字号变了，坐标轴标签占位也变，必须按 Figure 当前尺寸重排一次。
+        # tight_layout 对中文竖排标签（如「丢包率 (%)」）算不准：实测全屏下
+        # 它的 bbox 起点是 -27px（画布外），而「RTT (ms)」是 +25px 正常。
+        # 先让 tight_layout 排布，再强制把左边距撑到能容下竖排标签。
+        try:
+            fig = rec["figure"]
+            fig.tight_layout(pad=1.2)
+            # tight_layout 对中文竖排标题和旋转的长 IP 标签算不准（实测
+            # 「丢包率 (%)」x0=-27px、「包序号」y0=-2px）。不猜边距参数，
+            # 直接量所有标签的 bbox，把越过画布的部分按比例补回去。
+            for _ in range(8):                 # 矮画布可能要几轮才收敛
+                fig.canvas.draw()
+                r = fig.canvas.get_renderer()
+                W, H = float(fig.bbox.width), float(fig.bbox.height)
+                if W <= 0 or H <= 0 or not fig.axes:
+                    break
+                ax = fig.axes[0]
+                yl = ax.yaxis.label.get_window_extent(r)
+                xl = ax.xaxis.label.get_window_extent(r)
+                xt = [t.get_window_extent(r) for t in ax.get_xticklabels()]
+                yt = [t.get_window_extent(r) for t in ax.get_yticklabels()]
+                gap = 8.0 * max(1.0, k)
+                # 需要额外补的像素（标签已经在画布内时不需要补）
+                need_l = max(0.0, gap - min([yl.x0] + [b.x0 for b in yt]))
+                need_b = max(0.0, gap - min([xl.y0] + [b.y0 for b in xt]))
+                if need_l < 1 and need_b < 1:
+                    break
+                pos = ax.get_position()
+                left = min(0.40, pos.x0 + need_l / W)
+                bottom = min(0.45, pos.y0 + need_b / H)
+                fig.subplots_adjust(left=left, bottom=bottom)
+                # 上锁：后续每次 render 的 draw_xxx 不再跑 tight_layout，
+                # 否则算好的边距会被重置，中文竖排标签又被裁掉
+                fig._ntk_margin_lock = True
+        except Exception:
+            pass
         try:
             rec["canvas"].draw_idle()
         except Exception:
@@ -738,9 +810,23 @@ class ChartView(object):
         if origin is None:
             texts, lines, marks = [], [], []
             try:
+                for ax in fig.axes:
+                    # 图例文字单独记：多目标时图例有 9~10 行，跟着主字号
+                    # 放大 1.8 倍就会撑出图表底部（用户看到"右边往下穿"）
+                    legend = ax.get_legend()
+                    for t in legend.get_texts() if legend else []:
+                        try:
+                            texts.append((t, float(t.get_fontsize()), 0.55))
+                        except Exception:
+                            pass
+                legend_texts = set(id(t) for ax in fig.axes
+                                   for t in (ax.get_legend().get_texts()
+                                             if ax.get_legend() else []))
                 for t in fig.findobj(Text):
+                    if id(t) in legend_texts:
+                        continue
                     try:
-                        texts.append((t, float(t.get_fontsize())))
+                        texts.append((t, float(t.get_fontsize()), 1.0))
                     except Exception:
                         pass
             except Exception:
@@ -757,9 +843,11 @@ class ChartView(object):
             origin = {"texts": texts, "lines": lines, "marks": marks}
             fig._ntk_scale_origin = origin
 
-        for t, fs in origin["texts"]:
+        for item in origin["texts"]:
+            t, fs = item[0], item[1]
+            factor = item[2] if len(item) > 2 else 1.0
             try:
-                t.set_fontsize(fs * k)
+                t.set_fontsize(fs * k * factor)
             except Exception:
                 pass
         for ln, lw in origin["lines"]:
@@ -785,14 +873,10 @@ class ChartView(object):
 
     # —— 布局 ——
     def _relayout(self, reset_view=False):
-        """排布可见卡片：**一行固定 3 个、等分铺满整行**；放大的卡片独占一行居中。
+        """排布可见卡片：**一行一张、铺满整行**（用户 2026-12-04 明确要求）。
 
-        规则（用户明确要求，别再改）：
-        * 永远 3 列，不按窗口宽度增减列数；
-        * 只有 1 张图时也占 1/3 宽，不拉满整行；
-        * 放大 = 宽高同乘 EXPAND_SCALE，卡片用 sticky="ns" 居中，
-          不再跨满整行（跨满整行会把宽拉到约 3 倍、而高度只有 1.9 倍，
-          图像就被横向拉长了）。
+        放大态也占满整行，只是高度放大（宽度本来就已经铺满，再乘倍数
+        只会被视口缩回去，等于没放大）。
 
         reset_view：把滚动位置拉回顶部。行数变化后滚动偏移会失配，
         表现为"显示共 13 张图但一片空白"。
@@ -815,9 +899,9 @@ class ChartView(object):
                 if col != 0:
                     row += 1
                     col = 0
-                # columnspan 占满一行只为居中；sticky 不带 e/w，卡片保持自己的宽度
+                # 铺满整行；放大只体现在高度上（见 _apply_size）
                 rec["card"].grid(row=row, column=0, columnspan=GRID_COLS,
-                                 sticky="ns", padx=CARD_PAD, pady=CARD_PAD)
+                                 sticky="nsew", padx=CARD_PAD, pady=CARD_PAD)
                 row += 1
                 col = 0
             else:
@@ -907,6 +991,17 @@ class ChartView(object):
             rec["visible"] = True
             self._relayout(reset_view=False)
             self._update_count()
+            # 首帧往往在图表 tab 还没显示时到达：_canvas.winfo_width()=1，
+            # _create 只能用兜底宽度定尺寸、算边距。等 tab 显示、Tk 算出
+            # 真实宽度后必须重排一次，否则矮窗口下标签一直是裁的。
+            try:
+                job = getattr(self, "_first_layout_job", None)
+                if job is not None:
+                    self._canvas.after_cancel(job)
+                self._first_layout_job = self._canvas.after(
+                    220, self._resize_all)
+            except Exception:
+                pass
             # 首次建卡时 _create 已按卡片宽度缩放过字号，数据也画好了，无需再画
             return True
 

@@ -68,7 +68,7 @@ PREF_PATH = os.path.join(os.path.expanduser("~"), ".network_toolkit_ui.json")
 BASE_FONT_SIZE = 12          # 图表/表格的基准字号（字号设置以此为 1.0 比例）；中文 12 号起看得清
 MIN_FONT_SIZE = 8
 MAX_FONT_SIZE = 32
-OUTPUT_MIN_H = 150           # 自动贴合时输出区（图表/结果表）保底高度
+OUTPUT_MIN_H = 240           # 自动贴合时输出区（图表/结果表）保底高度（图表单列后要留够高度）
 OUTPUT_MIN_H_USER = 200      # 用户手动拖过分隔条后，输出区只需保底这么多
 PANEL_MIN_W = 260            # 参数区右侧「历史结果」面板的最小宽度（≈ 一张 KPI 卡）
 PANEL_MAX_W = 420            # 面板宽度上限，防止超宽屏上被拉成一条长条
@@ -837,19 +837,31 @@ class MainWindow(object):
         # 几乎看不见；改成撑满中间空白后视觉重心才和按钮组对齐。
         # 用自绘 Meter 而非 Floodgauge：后者只能用主题自带的 primary 蓝
         # （#375a7f），和品牌青撞色。
-        self.progress_value = ttk.Label(prog, text="0%", width=5,
+        #
+        # 状态文字收进独立容器：窄窗口下可以按阈值整体隐藏，否则
+        # 「4 个按钮 + 当前目标 + 计数 + 百分比」会把 pack 空间吃光，
+        # 进度条被挤到 1px（实测 1080 宽窗口就是 1px，等于看不见）。
+        status = ttk.Frame(prog)
+        status.pack(side="right", padx=(0, 2))
+        self.progress_value = ttk.Label(status, text="0%", width=5,
                                         style="Mono.TLabel", anchor="e")
         self.progress_value.pack(side="right", padx=(8, 2))
-        self.progress_label = ttk.Label(prog, text="尚未运行", width=9,
+        self.progress_label = ttk.Label(status, text="尚未运行", width=9,
                                         bootstyle="secondary", anchor="e")
         self.progress_label.pack(side="right", padx=(0, 6))
         # 采集类任务动辄几百台，进度条上的"24/543"看不出采到哪台了，
         # 这里单独显示当前正在处理的设备（IP + 设备名）
-        self.current_label = ttk.Label(prog, text="", width=26,
+        self.current_label = ttk.Label(status, text="", width=20,
                                        bootstyle="secondary", anchor="e")
         self.current_label.pack(side="right", padx=(0, 10))
-        self.progress = ui_widgets.Meter(prog, width=260, height=24, p=p, thick=8)
+        self.progress = ui_widgets.Meter(prog, width=160, height=24, p=p, thick=8)
         self.progress.pack(side="left", fill="x", expand=True, padx=(14, 8))
+        # 窗口变窄时逐级让位，始终给进度条留够能看清的长度
+        self._prog_btn_text = {
+            self.btn_open_dir: self.btn_open_dir.cget("text"),
+            self.btn_fold: self.btn_fold.cget("text"),
+        }
+        prog.bind("<Configure>", self._on_progress_bar_configure)
 
         # 结果输出区（页签按工具的 output_tabs 声明动态重建）
         self.tabs = ui_widgets.TabView(lower, p, font_family=FONT_FAMILY)
@@ -990,7 +1002,13 @@ class MainWindow(object):
             self._tab_ids[key] = self.tabs.add(widget, text=text, image=photo)
 
     def _select_tab(self, key):
-        """按 key 选中标签页（不存在则忽略）。"""
+        """按 key 选中标签页（不存在则忽略）。
+
+        切标签页**不动参数区**：试过切到图表页自动收起参数区给图腾高度，
+        结果用户一点图表标签参数就整块消失、以为程序坏了（而且对所有工具
+        都生效）。要看大图请自己点「收起参数」，或点图表右上角 ⤢ 放大——
+        这两种都是用户主动触发的，行为可预期。
+        """
         tab_id = self._tab_ids.get(key)
         if tab_id:
             try:
@@ -1339,7 +1357,9 @@ class MainWindow(object):
         # 否则用户改完下拉还要等 600ms 才看到控件变灰
         try:
             if self.form:
-                self.form.apply_dependencies()
+                # 用户主动改参数 → 切模式后把刚变灰的输入框清空，
+                # 免得「多主机」模式下还留着刚才单主机填的 IP
+                self.form.apply_dependencies(clear_disabled=True)
         except Exception:
             pass
         # 历史结果列表只在「结果输出目录」真的变了才扫盘（用户每敲一个字符
@@ -2447,6 +2467,53 @@ class MainWindow(object):
             Messagebox.show_error(str(exc), title="打开失败", parent=self.root)
 
     # —— 参数区 / 输出区 的上下分配 ——
+    def _on_progress_bar_configure(self, event):
+        """窄窗口下逐级让位，保证进度条始终有能看清的长度。
+
+        pack 是「谁先pack谁先占」：按钮组 + 当前目标 + 计数 + 百分比加起来
+        一旦超过控制条宽度，最后 pack 的进度条就被压到 1px —— 用户看到的就是
+        「窗口小点进度条不见了」。这里按可用宽度从次要到主要依次收起：
+        当前目标 → 计数 → 「打开结果目录」按钮。
+        """
+        w = int(event.width or 0)
+        if w <= 1:
+            return
+        cur = getattr(self, "current_label", None)
+        cnt = getattr(self, "progress_label", None)
+        opener = getattr(self, "btn_open_dir", None)
+        if cur is None or cnt is None or opener is None:
+            return
+        try:
+            # 阈值按实测：4 个按钮约 600px、当前目标约 224px、计数 103px、
+            # 百分比 59px。1080 宽窗口的控制条只有 786px，不砍到 100px 以下
+            # 根本留不出进度条的空间。
+            # 当前目标（IP + 设备名）最占地方，最宽窗口才显示
+            if w < 1250:
+                if cur.winfo_manager():
+                    cur.pack_forget()
+            elif not cur.winfo_manager():
+                cur.pack(side="right", padx=(0, 10))
+            # 计数 24/543 次之
+            if w < 1050:
+                if cnt.winfo_manager():
+                    cnt.pack_forget()
+            elif not cnt.winfo_manager():
+                cnt.pack(side="right", padx=(0, 6))
+            # 最后才动按钮：先缩短文字，实在放不下才收起
+            full = getattr(self, "_prog_btn_text", {}).get(opener, "打开结果目录")
+            if w < 900:
+                if opener.cget("text") != "结果目录":
+                    opener.configure(text="结果目录")
+            elif opener.cget("text") != full:
+                opener.configure(text=full)
+            if w < 760:
+                if opener.winfo_manager():
+                    opener.pack_forget()
+            elif not opener.winfo_manager():
+                opener.pack(side="left", padx=6)
+        except Exception:
+            pass
+
     def _on_right_configure(self, event):
         """工具描述按当前宽度重排（否则宽窗口下仍按 780px 折行，留下半行空字）。"""
         try:
@@ -2572,8 +2639,9 @@ class MainWindow(object):
     def _reflow_form(self, width):
         self._reflow_job = None
         try:
-            from ui.form_builder import columns_for
-            want = columns_for(len(self.form.params), self._form_grid_width(width))
+            from ui.form_builder import columns_for, grid_units
+            want = columns_for(grid_units(self.form.params),
+                               self._form_grid_width(width))
             if int(getattr(self.form, "cols", 1)) == want:
                 # 表单不用重建，但历史结果面板要跟着宽度显示/隐藏
                 self._sync_result_panel(width)

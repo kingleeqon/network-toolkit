@@ -239,6 +239,15 @@ def summarize(result, series):
 class BasePingEngine(object):
     name = ""
 
+    def check_available(self):
+        """构造后、任务启动前的依赖预检。
+
+        只靠构造时抛异常不够：pythonping 的 import 原先在 probe() 里，
+        构造永远成功，于是上层的"首选不可用→降级"分支根本不触发，
+        选了 pythonping 的机器没装包时整个任务 FAILED。
+        """
+        return True
+
     def probe(self, target, params, cancel_event, on_packet=None):
         """对单个目标执行 ping → PingResult。异常向外抛，由 run_parallel 归类。"""
         raise NotImplementedError
@@ -338,6 +347,13 @@ class SystemPingEngine(BasePingEngine):
 
 class PythonPingEngine(BasePingEngine):
     name = "pythonping"
+
+    def check_available(self):
+        try:
+            import pythonping  # noqa: F401
+            return True
+        except ImportError:
+            return False
 
     def probe(self, target, params, cancel_event, on_packet=None):
         try:
