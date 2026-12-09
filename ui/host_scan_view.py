@@ -51,9 +51,10 @@ class HostScanView(object):
                                      command=self._on_export)
         self.export_btn.pack(side="right")
         # SMB 探测开关：开启后深度扫描附带 SMB(445) 取机器名/域/系统版本
+        # 状态配色：关=灰（secondary），开=红（danger），一眼可辨
         self.smb_enabled = False
         self.smb_btn = ttk.Button(head, text="SMB探测：关",
-                                  bootstyle="secondary-outline",
+                                  bootstyle="secondary",
                                   command=self._on_toggle_smb)
         self.smb_btn.pack(side="right", padx=(0, 8))
         ToolTip(self.smb_btn, text="开启后深度扫描会通过 SMB(445) 探测"
@@ -403,7 +404,8 @@ class HostScanView(object):
     def _on_toggle_smb(self):
         self.smb_enabled = not self.smb_enabled
         self.smb_btn.configure(
-            text="SMB探测：开" if self.smb_enabled else "SMB探测：关")
+            text="SMB探测：开" if self.smb_enabled else "SMB探测：关",
+            bootstyle="danger" if self.smb_enabled else "secondary")
 
     # —— 导出 ——
     def _export_rows(self):
