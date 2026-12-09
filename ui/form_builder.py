@@ -104,10 +104,14 @@ def columns_for(count, width):
 class FormBuilder(object):
     """按 ParamSpec 列表渲染表单；提供校验与取值。"""
 
-    def __init__(self, master, params, avail_width=None, on_device_count=None):
+    def __init__(self, master, params, avail_width=None, on_device_count=None,
+                 device_list_no_credential=False):
         self.master = master
         self.params = list(params or [])
         self.on_device_count = on_device_count
+        # 纯网络类工具（如 Ping）只用清单里的 IP，预览时也要绕过凭证校验，
+        # 否则无凭证列的有效清单会显示"已加载 0 台 + 凭证提示"
+        self.device_list_no_credential = bool(device_list_no_credential)
         # 参数区实际宽度：决定排两列还是一列。
         # 两列至少要 700px（标签 120 + 控件 230 各两组），960×620 下参数区只有
         # 635px，硬排两列会把第二列切在右边缘，只能横向拖动才能看到
@@ -337,6 +341,50 @@ class FormBuilder(object):
         if spec.type == "password":
             return ttk.Entry(cell, textvariable=var, show="*", width=ENTRY_WIDTH)
 
+        if spec.type == "text" and getattr(spec, "multiline", False):
+            # 多行文本框：与 StringVar 双向同步，保持校验/取值/模式切换清空
+            # /缓存恢复等下游逻辑完全不变（它们只认 var）。
+            frame = ttk.Frame(cell)
+            txt = tk.Text(frame, height=3, width=ENTRY_WIDTH, wrap="word")
+            bar = ttk.Scrollbar(frame, orient="vertical", command=txt.yview)
+            txt.configure(yscrollcommand=bar.set)
+            txt.pack(side="left", fill="both", expand=True)
+            bar.pack(side="right", fill="y")
+            # 换行输入时自动把光标后的内容留在框里，不额外插字符
+            def _txt_to_var(_event=None):
+                if getattr(self, "_ml_syncing", False):
+                    return
+                val = txt.get("1.0", "end-1c")
+                if var.get() != val:
+                    self._ml_syncing = True
+                    try:
+                        var.set(val)
+                    finally:
+                        self._ml_syncing = False
+            for ev in ("<KeyRelease>", "<ButtonRelease>", "<<Paste>>"):
+                txt.bind(ev, _txt_to_var)
+            def _var_to_txt(*_args):
+                if getattr(self, "_ml_syncing", False):
+                    return
+                val = str(var.get() or "")
+                if txt.get("1.0", "end-1c") != val:
+                    self._ml_syncing = True
+                    # 切模式时先置灰 Text 再清空变量：disabled 状态下
+                    # delete/insert 会被 Tk 拒绝，必须临时解锁再恢复
+                    try:
+                        was_disabled = str(txt.cget("state")) == "disabled"
+                        if was_disabled:
+                            txt.configure(state="normal")
+                        txt.delete("1.0", "end")
+                        txt.insert("1.0", val)
+                        if was_disabled:
+                            txt.configure(state="disabled")
+                    finally:
+                        self._ml_syncing = False
+            var.trace_add("write", _var_to_txt)
+            _var_to_txt()               # 回填默认值/缓存值
+            return frame
+
         if spec.type in ("file", "dir", "device_list"):
             frame = ttk.Frame(cell)
             row = ttk.Frame(frame)
@@ -384,7 +432,12 @@ class FormBuilder(object):
         if not self._device_count_label:
             return 0, []
         from infra.device_loader import load_devices
-        devices, errors = load_devices(path)
+        if self.device_list_no_credential:
+            # 与工具运行口径一致：占位凭证引用，只按 IP 数清单
+            devices, errors = load_devices(path,
+                                           default_credential_ref="default")
+        else:
+            devices, errors = load_devices(path)
         count = len(devices)
         self.set_device_count(count, errors)
         cb = getattr(self, "on_device_count", None)

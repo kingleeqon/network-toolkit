@@ -44,8 +44,9 @@ class PingCheckTool(BaseTool):
         ParamSpec(key="multi_targets", label="主机/IP 列表", type="text",
                   placeholder="逗号/分号/换行分隔，自动去重",
                   help="多主机模式：分隔符 , ; 换行",
-                  # 多串 IP 挤在一格里看不全，横跨两列显示
-                  span=2,
+                  # 多串 IP 挤在一格里看不全：横跨两列 + 多行文本框，
+                  # 支持逗号/分号/换行分隔，一屏能看十几行
+                  span=2, multiline=True,
                   enabled_when={"target_mode": ["多主机"]}),
         ParamSpec(key="cidr", label="网段", type="text",
                   placeholder="192.168.1.0/24 或 192.168.1.1-254",
@@ -82,6 +83,8 @@ class PingCheckTool(BaseTool):
     # Ping 的目标是 IP/域名，不是"设备"；隐藏通用 KPI 条，
     # 避免把目标数标成"设备总数"造成误解。统计仍在结果表/图表里。
     show_kpi = False
+    # Ping 只用清单里的 IP，不需要 SSH 凭证（预览与运行都不校验）
+    device_list_no_credential = True
 
     result_columns = [
         "目标", "解析IP", "IP版本", "设备名", "引擎",

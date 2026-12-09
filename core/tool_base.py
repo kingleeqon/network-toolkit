@@ -35,6 +35,8 @@ class ParamSpec:
     # 内容很长、又没法拆成多个框的输入（如「主机/IP 列表」要塞好几串 IP）用它，
     # 横跨相邻列，输入框宽度翻倍，内容一眼能看全。
     span: int = 1
+    # 多行文本框（仅 text 类型）：适合一行放不下、用户习惯换行分隔的输入。
+    multiline: bool = False
 
 
 class BaseTool(ABC):
@@ -56,6 +58,11 @@ class BaseTool(ABC):
     # 默认 True 保持现有工具行为；以"目标"而非"设备"为口径的工具（如批量 Ping）
     # 可设 False，避免把目标数误标成"设备总数"。
     show_kpi = True
+
+    # 设备清单里的 IP 是否需要 SSH 凭证才能用。
+    # 纯网络类工具（如批量 Ping）只用 IP，不需要凭证；
+    # 选清单时的预览也应按这个口径，否则会误报"0 台 + 凭证提示"。
+    device_list_no_credential = False
 
     # 功能是否已完善可用。尚未完成的工具设 True：侧栏点击时只弹提示，
     # 不切换工作区（见 MainWindow._on_nav_click），避免用户误以为能跑。
