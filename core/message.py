@@ -15,6 +15,7 @@ class MsgType(str, Enum):
     PROGRESS = "progress"
     RESULT = "result"
     CHART = "chart"      # 图表（matplotlib Figure 对象），主线程渲染到内嵌画布
+    HOSTSCAN = "hostscan"  # 网段存活扫描（纯数据：目标列表/格状态/深度详情）
     ERROR = "error"
     DONE = "done"
 

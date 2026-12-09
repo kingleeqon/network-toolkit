@@ -208,6 +208,7 @@ network-toolkit/
 │   ├── crc_trend.py        # CRC 趋势分析（走势图/排行条形图）
 │   ├── ip_extract.py       # 接口IP/管理口/环回口提取
 │   ├── ping_check.py       # 批量 Ping 检测（可达性/丢包/延迟/抖动）
+│   ├── host_scan.py        # 网段存活 IP 扫描（256格可视化 + 点击深度扫描）
 │   ├── ip_calc.py          # IP/CIDR 转换计算
 │   ├── session_extract.py  # 会话信息提取
 │   ├── session_rename.py   # 会话 Hostname 批量修改

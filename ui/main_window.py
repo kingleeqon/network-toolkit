@@ -35,6 +35,7 @@ from ui.form_builder import FormBuilder
 from ui.log_view import LogView
 from ui.result_view import ResultView
 from ui.chart_view import ChartView
+from ui.host_scan_view import HostScanView
 from ui.auto_task_dialog import open_dialog as open_auto_task
 from ui.schedule_overview import open_dialog as open_schedule_overview
 from ui.credential_dialog import open_dialog as open_credential
@@ -871,6 +872,8 @@ class MainWindow(object):
         body = self.tabs.body
         self.result_view = ResultView(body)
         self.chart_view = ChartView(body)
+        self.host_scan_view = HostScanView(body, p)
+        self.host_scan_view.on_pick = self._on_host_pick
         self.log_view = LogView(body, height=9)
         self.summary_text = ttk.ScrolledText(body, wrap="word", height=10)
         self.summary_text.insert("end", "尚未运行任务。\n")
@@ -881,6 +884,7 @@ class MainWindow(object):
         self._tab_defs = {
             "result":  (self.result_view.frame, "结果表"),
             "chart":   (self.chart_view.frame, "图表"),
+            "hostscan": (self.host_scan_view.frame, "存活扫描"),
             "log":     (self.log_view.frame, "运行日志"),
             "summary": (self.summary_text, "任务摘要"),
         }
@@ -1029,7 +1033,9 @@ class MainWindow(object):
             has_result = bool(self.result_view.rows)
         except Exception:
             has_result = False
-        if has_chart and "chart" in self._tab_ids:
+        if "hostscan" in self._tab_ids:
+            self._select_tab("hostscan")
+        elif has_chart and "chart" in self._tab_ids:
             self._select_tab("chart")
         elif has_result and "result" in self._tab_ids:
             self._select_tab("result")
@@ -1870,6 +1876,11 @@ class MainWindow(object):
             self.result_view.refresh_theme(p)
         except Exception:
             pass
+        # 存活扫描面板是 tk 原生控件，需显式重涂
+        try:
+            self.host_scan_view.refresh_theme(p)
+        except Exception:
+            pass
 
         paint(self.cat_chip, p["elevated"])
         if getattr(self, "current_tool", None):
@@ -2057,7 +2068,9 @@ class MainWindow(object):
         # 参数区宽度决定能并排排几列（窄窗口排太多列会把右边的列切在边缘）
         self.form = FormBuilder(self.form_frame, tool.params,
                                 avail_width=self._form_grid_width(),
-                                on_device_count=self._on_device_count)
+                                on_device_count=self._on_device_count,
+                                device_list_no_credential=getattr(
+                                    tool, "device_list_no_credential", False))
         self._restore_form_values(tool)
         # 恢复完参数值再判定条件启用（如 Ping 的输入模式决定哪组输入框可用）
         self.form.apply_dependencies()
@@ -2083,6 +2096,15 @@ class MainWindow(object):
         # 表单重建后请求高度变了，恢复自动贴合。
         # 首次测量可能早于 Tk 完成布局（reqheight 还是旧值），所以补两次延迟贴合；
         # 移动分隔条不会触发分栏 Configure，只靠事件回调会停在旧位置。
+        # 折叠态下切工具：下面会把 _form_folded 重置成 False，但 form_holder
+        # 还被 forget 在 PanedWindow 之外——标志位说"展开"、UI 却还是收起的，
+        # 之后每次点收起/展开都走错分支（forget 对不存在的 pane 无效），
+        # 表现为"点了没反应"。先把 pane 插回去保持一致。
+        try:
+            if str(self.form_holder) not in self.vsplit.panes():
+                self.vsplit.insert(0, self.form_holder, weight=0)
+        except Exception:
+            pass
         self._form_folded = False
         self._form_autofit = True
         self._sync_fold_button()
@@ -2658,7 +2680,10 @@ class MainWindow(object):
                 child.destroy()
             self.form = FormBuilder(self.form_frame, self.current_tool.params,
                                     avail_width=self._form_grid_width(width),
-                                    on_device_count=self._on_device_count)
+                                    on_device_count=self._on_device_count,
+                                    device_list_no_credential=getattr(
+                                        self.current_tool,
+                                        "device_list_no_credential", False))
             for k, v in vals.items():
                 if k in self.form.vars:
                     try:
@@ -2728,19 +2753,57 @@ class MainWindow(object):
             self._sash_at_press = None
 
     def toggle_form_pane(self):
-        """收起 / 展开参数区（看图表时一键腾出整块高度）。"""
+        """收起 / 展开参数区（看图表时一键腾出整块高度）。
+
+        以 PanedWindow 里**实际有没有这个 pane** 为准，不信 _form_folded：
+        标志位可能被切工具等流程重置，和 UI 脱节后按钮就"点了没反应"。
+        """
         try:
-            if self._form_folded:
+            in_panes = str(self.form_holder) in self.vsplit.panes()
+            if not in_panes:                 # 当前实际是收起的 → 展开
                 self.vsplit.insert(0, self.form_holder, weight=0)
                 self._form_folded = False
                 self._form_autofit = True
                 self._fit_form_pane()
-            else:
+            else:                            # 当前实际是展开的 → 收起
                 self.vsplit.forget(self.form_holder)
                 self._form_folded = True
         except Exception:
             return
         self._sync_fold_button()
+
+    def _on_host_pick(self, ip, ttl):
+        """点击存活 IP 单元格 → 后台线程跑深度扫描（OS/厂商/全端口）。
+
+        结果用 after 投递回主线程，绝不在线程里碰 Tk 控件。同一 IP
+        重复点击时替换旧线程引用，避免多个扫描同时刷同一格。
+        """
+        import threading
+        from infra import host_scan as hs
+
+        self.host_scan_view.mark_scanning(ip)
+        self.host_scan_view.set_detail(ip, None)
+
+        def work():
+            try:
+                info = hs.deep_scan(ip, ttl=ttl,
+                                    do_smb=getattr(self.host_scan_view,
+                                                   "smb_enabled", False),
+                                    cancel_event=getattr(self.engine, "cancel_event", None),
+                                    progress=None)
+            except Exception as exc:
+                info = {"ip": ip, "error": "深度扫描失败：%s" % exc}
+            # 走引擎的线程安全队列：_poll 每 40ms drain 一次并交给主线程处理，
+            # 比 root.after(0) 更稳（after 依赖事件循环恰好跑到那一帧）。
+            try:
+                self.engine._emit("hostscan", {"action": "deep",
+                                               "ip": ip, "info": info})
+            except Exception:
+                pass
+
+        th = threading.Thread(target=work, name="host-deep-scan-%s" % ip)
+        th.daemon = True
+        th.start()
 
     def _on_chart_expand(self, expanded):
         """图表放大/还原时自动收起/恢复参数区。
@@ -2994,6 +3057,30 @@ class MainWindow(object):
             else:
                 self.chart_view.add_figure(payload.get("figure"), payload.get("title", ""))
                 self._select_tab("chart")
+        elif value == "hostscan":
+            action = payload.get("action")
+            view = self.host_scan_view
+            if action == "targets":
+                view.set_targets(payload.get("ips") or [])
+                self._select_tab("hostscan")
+            elif action == "cell":
+                if payload.get("alive"):
+                    view.mark_alive(payload.get("ip"), payload.get("rtt"),
+                                    payload.get("ttl"), payload.get("name"))
+                else:
+                    view.mark_dead(payload.get("ip"))
+            elif action == "summary":
+                view.set_progress(payload.get("total", 0),
+                                  payload.get("total", 0),
+                                  payload.get("alive", 0),
+                                  payload.get("dead", 0))
+            elif action == "deep":
+                ip = payload.get("ip")
+                view.restore_cell(ip)
+                view.set_detail(ip, payload.get("info"))
+                self._select_tab("hostscan")
+            elif action == "deep_progress":
+                view.set_detail(payload.get("ip"), None)
         elif value == "error":
             self.log_view.append("ERROR", payload.get("msg", ""))
             Messagebox.show_error(payload.get("msg", ""), title="任务失败")
