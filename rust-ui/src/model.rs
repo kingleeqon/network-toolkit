@@ -1,0 +1,464 @@
+//! 数据模型与协议解析。
+//! 严格对应 Python 侧 `--list-tools-json` 与 `--bridge` 输出（见 core/bridge.py）。
+//! 目标 Rust 1.77.2 / Win7：不用 1.78+ 特性。
+use serde::Deserialize;
+use serde_json::Value;
+
+// ---------- Manifest（工具清单）----------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Manifest {
+    pub app_version: String,
+    #[serde(default = "def_version")]
+    pub tool_api_version: String,
+    #[serde(default)]
+    pub tools: Vec<Tool>,
+    #[serde(default)]
+    pub category_order: Vec<String>,
+    #[serde(default)]
+    pub load_errors: Vec<LoadError>,
+}
+fn def_version() -> String { "1.0".into() }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LoadError {
+    pub file: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Tool {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub api_version: String,
+    #[serde(default)]
+    pub params: Vec<ParamSpec>,
+    #[serde(default)]
+    pub result_columns: Vec<String>,
+    #[serde(default)]
+    pub output_tabs: Vec<String>,
+    #[serde(default = "def_true")]
+    pub show_kpi: bool,
+    #[serde(default = "def_true")]
+    pub empty_result_ok: bool,
+    #[serde(default)]
+    pub device_list_no_credential: bool,
+    #[serde(default)]
+    pub wip: bool,
+    #[serde(default)]
+    pub result_files_param: String,
+}
+fn def_true() -> bool { true }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ParamSpec {
+    pub key: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub default: Value,
+    #[serde(default)]
+    pub options: Vec<Value>,
+    /// 参数带 options_provider（如 crc_trend 日期/设备下拉），
+    /// UI 需调 param_options action 拉取动态选项。
+    #[serde(default)]
+    pub dynamic_options: bool,
+    #[serde(default)]
+    pub ext: String,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    #[serde(default)]
+    pub placeholder: String,
+    #[serde(default)]
+    pub help: String,
+    #[serde(default)]
+    pub enabled_when: Option<Value>,
+    #[serde(default = "def_one")]
+    pub span: usize,
+    #[serde(default)]
+    pub multiline: bool,
+}
+fn def_one() -> usize { 1 }
+
+impl ParamSpec {
+    pub fn default_str(&self) -> String {
+        match &self.default {
+            Value::Null => String::new(),
+            Value::String(s) => s.clone(),
+            Value::Bool(b) => if *b { "true".into() } else { "false".into() },
+            other => other.to_string(),
+        }
+    }
+    pub fn options_str(&self) -> Vec<String> {
+        self.options.iter().map(|v| match v {
+            Value::String(s) => s.clone(),
+            Value::Object(m) => m.get("label").or_else(|| m.get("value"))
+                .map(|x| x.as_str().unwrap_or("").to_string()).unwrap_or_default(),
+            other => other.to_string(),
+        }).collect()
+    }
+}
+
+// ---------- 消息流（bridge stdout 逐行 JSON）----------
+
+/// bridge 输出的原始消息：{"type": "...", "payload": {...}}
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawMessage {
+    #[serde(rename = "type")]
+    pub msg_type: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+/// 解析一行 JSON。空行/非法行返回 Err，调用方决定忽略还是记日志。
+pub fn parse_line(line: &str) -> Result<RawMessage, String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() { return Err("empty line".into()); }
+    serde_json::from_str::<RawMessage>(trimmed).map_err(|e| e.to_string())
+}
+
+pub const CONTROL: &str = "__control__";
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ControlInfo {
+    #[serde(default)]
+    pub event: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub exit_code: i32,
+    #[serde(default)]
+    pub task_id: String,
+    #[serde(default)]
+    pub output_dir: String,
+    #[serde(default)]
+    pub stats: Stats,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Stats {
+    #[serde(default)] pub total: i64,
+    #[serde(default)] pub success: i64,
+    #[serde(default)] pub partial: i64,
+    #[serde(default)] pub fail: i64,
+    #[serde(default)] pub skipped: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LogInfo {
+    #[serde(default)] pub level: String,
+    #[serde(default)] pub msg: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProgressInfo {
+    #[serde(default)] pub current: i64,
+    #[serde(default)] pub total: i64,
+    #[serde(default)] pub item: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResultInfo {
+    #[serde(default)] pub status: String,
+    #[serde(default)] pub fail_reason: String,
+    #[serde(default)] pub row: Vec<Value>,
+}
+
+// ---------- 图表结构化数据（B4：Python bridge 从 Figure/raw 提取）----------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ChartData {
+    #[serde(default)] pub kind: String,          // "bar" | "line"
+    #[serde(default)] pub title: String,
+    #[serde(default)] pub key: String,
+    #[serde(default)] pub horizontal: bool,
+    #[serde(default)] pub value_label: String,
+    #[serde(default)] pub labels: Vec<String>,
+    #[serde(default)] pub values: Vec<f64>,
+    #[serde(default)] pub notes: Vec<String>,
+    #[serde(default)] pub secondary: Vec<f64>,  // 每日 diff + 累计 的第二条线
+    #[serde(default)] pub secondary_label: String,
+    #[serde(default)] pub series: Vec<ChartSeries>,
+    #[serde(default)] pub x_label: String,
+    #[serde(default)] pub y_label: String,
+    #[serde(default)] pub no_reply: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ChartSeries {
+    #[serde(default)] pub label: String,
+    #[serde(default)] pub points: Vec<Vec<f64>>, // [[x, y], ...]
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ChartPayload {
+    #[serde(default)] pub title: String,
+    #[serde(default)] pub key: String,
+    #[serde(default)] pub chartdata: Option<ChartData>,
+    #[serde(default)] pub chartdata_unavailable: bool,
+}
+
+// ---------- hostscan 消息（U13：网段扫描可视化）----------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HostScanPayload {
+    #[serde(default)] pub action: String,   // targets | cell | summary | deep
+    #[serde(default)] pub ips: Vec<String>,
+    #[serde(default)] pub ip: String,
+    /// cell 消息里是 bool（是否存活），summary 消息里是 i64（存活数）。
+    #[serde(default)] pub alive: serde_json::Value,
+    #[serde(default)] pub rtt: Option<f64>,
+    #[serde(default)] pub ttl: Option<i64>,
+    #[serde(default)] pub name: String,
+    #[serde(default)] pub total: i64,
+    #[serde(default)] pub dead: i64,
+    #[serde(default)] pub info: Option<DeepInfo>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeepInfo {
+    #[serde(default)] pub ip: String,
+    #[serde(default)] pub os: String,
+    #[serde(default)] pub ttl: Option<i64>,
+    #[serde(default)] pub hostname: String,
+    #[serde(default)] pub vendor: String,
+    #[serde(default)] pub sysdescr: String,
+    #[serde(default)] pub ports: Vec<i64>,
+    #[serde(default)] pub error: String,
+    #[serde(default)] pub smb: Option<serde_json::Value>,
+}
+
+// ---------- 定时 / 凭证管理（U14/U15/U16）----------
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct DailyConfig {
+    #[serde(default)] pub devices: String,
+    #[serde(default)] pub archive_root: String,
+    #[serde(default)] pub concurrency: i64,
+    #[serde(default)] pub timeout: i64,
+    #[serde(default)] pub skip_collect: bool,
+    #[serde(default)] pub backup_enabled: bool,
+    #[serde(default)] pub backup_root: String,
+    #[serde(default)] pub daily_time: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ScheduleEntry {
+    #[serde(default)] pub key: String,
+    #[serde(default)] pub title: String,
+    #[serde(default)] pub at: String,
+    #[serde(default)] pub enabled: bool,
+    #[serde(default)] pub status: String,
+    #[serde(default)] pub next_run: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct ScheduleData {
+    #[serde(default)] pub entries: Vec<ScheduleEntry>,
+    #[serde(default)] pub running: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CredItem {
+    #[serde(default)] pub name: String,
+    #[serde(default)] pub username: String,
+    #[serde(default)] pub enable: String,
+    #[serde(default)] pub auth_type: String,
+    #[serde(default)] pub has_secret: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct CredentialData {
+    #[serde(default)] pub items: Vec<CredItem>,
+}
+
+impl RawMessage {
+    pub fn is_control(&self) -> bool { self.msg_type == CONTROL }
+    pub fn as_control(&self) -> Option<ControlInfo> {
+        if !self.is_control() { return None; }
+        serde_json::from_value(self.payload.clone()).ok()
+    }
+    pub fn as_log(&self) -> Option<LogInfo> {
+        if self.msg_type != "log" { return None; }
+        serde_json::from_value(self.payload.clone()).ok()
+    }
+    pub fn as_progress(&self) -> Option<ProgressInfo> {
+        if self.msg_type != "progress" { return None; }
+        serde_json::from_value(self.payload.clone()).ok()
+    }
+    pub fn as_result(&self) -> Option<ResultInfo> {
+        if self.msg_type != "result" { return None; }
+        serde_json::from_value(self.payload.clone()).ok()
+    }
+    pub fn as_chart(&self) -> Option<ChartPayload> {
+        if self.msg_type != "chart" { return None; }
+        serde_json::from_value(self.payload.clone()).ok()
+    }
+    pub fn as_hostscan(&self) -> Option<HostScanPayload> {
+        if self.msg_type != "hostscan" { return None; }
+        serde_json::from_value(self.payload.clone()).ok()
+    }
+    /// 结果行转字符串（数字/布尔/字符串统一展示）。
+    pub fn row_to_strings(row: &[Value]) -> Vec<String> {
+        row.iter().map(|v| match v {
+            Value::Null => String::new(),
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        }).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DEMO_MANIFEST: &str = r#"{
+        "app_version":"2.0","tool_api_version":"1.0",
+        "category_order":["示例","检测类"],"load_errors":[],
+        "tools":[{
+            "id":"demo_scan","name":"演示：批量模拟采集","version":"1.0.0",
+            "category":"示例","description":"验证框架闭环","api_version":"1.0",
+            "params":[
+              {"key":"count","label":"模拟设备数","type":"int","required":false,
+               "default":20,"options":[],"ext":"","min":1,"max":200,
+               "placeholder":"","help":"生成虚拟设备数量","enabled_when":null,
+               "span":1,"multiline":false},
+              {"key":"mode","label":"模式","type":"choice","required":true,
+               "default":"a","options":["a","b"],"ext":"","min":null,"max":null,
+               "placeholder":"","help":"","enabled_when":{"key":"count","op":">","value":0},
+               "span":2,"multiline":false}
+            ],
+            "result_columns":["IP","设备名","状态"],
+            "output_tabs":["result","log","summary"],
+            "show_kpi":true,"empty_result_ok":false,
+            "device_list_no_credential":false,"wip":false,"result_files_param":""
+        }]
+    }"#;
+
+    #[test]
+    fn parse_manifest_all_fields() {
+        let m: Manifest = serde_json::from_str(DEMO_MANIFEST).unwrap();
+        assert_eq!(m.tools.len(), 1);
+        let t = &m.tools[0];
+        assert_eq!(t.id, "demo_scan");
+        assert_eq!(t.params.len(), 2);
+        assert_eq!(t.params[0].kind, "int");
+        assert_eq!(t.params[0].default_str(), "20");
+        assert_eq!(t.params[0].min, Some(1.0));
+        assert_eq!(t.params[1].options_str(), vec!["a", "b"]);
+        // dynamic_options 缺省 false（旧 manifest 兼容）
+        assert!(!t.params[0].dynamic_options);
+        assert!(!t.params[1].dynamic_options);
+        // 带 dynamic_options 标记的参数（U5：UI 需调 param_options 拉取）
+        let m2 = serde_json::from_str::<Manifest>(
+            r#"{"app_version":"1","tool_api_version":"1.0","tools":[{
+                "id":"crc_trend","name":"CRC","version":"1","category":"c",
+                "params":[{"key":"date","label":"日期","type":"choice","default":"",
+                           "options":[],"dynamic_options":true}],
+                "result_columns":[],"output_tabs":[]}],"category_order":["c"],"load_errors":[]}"#)
+            .unwrap();
+        let t2 = &m2.tools[0];
+        assert!(t2.params[0].dynamic_options);
+        assert!(t2.params[0].options_str().is_empty());
+        assert!(t.params[1].enabled_when.is_some());
+        assert_eq!(t.params[1].span, 2);
+        assert_eq!(t.output_tabs, vec!["result", "log", "summary"]);
+        assert_eq!(t.result_columns.len(), 3);
+        assert!(!t.empty_result_ok);
+    }
+
+    #[test]
+    fn parse_message_variants() {
+        let log = parse_line(r#"{"type":"log","payload":{"level":"INFO","msg":"任务开始"}}"#).unwrap();
+        assert_eq!(log.as_log().unwrap().msg, "任务开始");
+
+        let prog = parse_line(r#"{"type":"progress","payload":{"current":1,"total":6,"item":"10.0.0.1"}}"#).unwrap();
+        let p = prog.as_progress().unwrap();
+        assert_eq!((p.current, p.total), (1, 6));
+
+        let res = parse_line(r#"{"type":"result","payload":{"status":"OK","fail_reason":"","row":["10.0.0.1","demo-01",160,""]}}"#).unwrap();
+        let r = res.as_result().unwrap();
+        let cells = RawMessage::row_to_strings(&r.row);
+        assert_eq!(cells, vec!["10.0.0.1", "demo-01", "160", ""]);
+
+        let ctrl = parse_line(r#"{"type":"__control__","payload":{"event":"finished","state":"PARTIAL","exit_code":2,"task_id":"abc","output_dir":"/tmp/x","stats":{"total":6,"success":3,"partial":0,"fail":3,"skipped":0}}}"#).unwrap();
+        let c = ctrl.as_control().unwrap();
+        assert_eq!(c.state, "PARTIAL");
+        assert_eq!(c.exit_code, 2);
+        assert_eq!(c.stats.fail, 3);
+    }
+
+    #[test]
+    fn chart_unserializable_marker_does_not_break_parse() {
+        let msg = parse_line(r#"{"type":"chart","payload":{"title":"趋势","figure":{"__unserializable__":"matplotlib.figure.Figure"}}}"#).unwrap();
+        assert_eq!(msg.msg_type, "chart");
+        assert!(msg.payload.get("figure").unwrap().get("__unserializable__").is_some());
+    }
+
+    #[test]
+    fn bad_lines_are_errors() {
+        assert!(parse_line("").is_err());
+        assert!(parse_line("not json").is_err());
+    }
+
+    #[test]
+    fn parse_hostscan_messages() {
+        let targets = parse_line(r#"{"type":"hostscan","payload":{"action":"targets","ips":["10.0.0.1","10.0.0.2"]}}"#).unwrap();
+        let h = targets.as_hostscan().unwrap();
+        assert_eq!(h.action, "targets");
+        assert_eq!(h.ips.len(), 2);
+
+        let cell = parse_line(r#"{"type":"hostscan","payload":{"action":"cell","ip":"10.0.0.1","alive":true,"rtt":12.3,"ttl":64,"name":"SW-01"}}"#).unwrap();
+        let h = cell.as_hostscan().unwrap();
+        assert_eq!(h.action, "cell");
+        assert_eq!(h.alive.as_bool(), Some(true));
+
+        let summary = parse_line(r#"{"type":"hostscan","payload":{"action":"summary","alive":5,"dead":3,"total":8}}"#).unwrap();
+        let h = summary.as_hostscan().unwrap();
+        assert_eq!(h.alive.as_i64(), Some(5));
+        assert_eq!(h.total, 8);
+
+        let deep = parse_line(r#"{"type":"hostscan","payload":{"action":"deep","ip":"10.0.0.1","info":{"ip":"10.0.0.1","os":"Linux","ports":[22,80],"hostname":"sw1","vendor":""}}}"#).unwrap();
+        let h = deep.as_hostscan().unwrap();
+        let info = h.info.unwrap();
+        assert_eq!(info.os, "Linux");
+        assert_eq!(info.ports, vec![22, 80]);
+    }
+
+    #[test]
+    fn parse_chartdata_bar_and_line() {
+        // bridge 输出：chart 消息 payload 含 title/key/chartdata（无 Figure）
+        let bar = parse_line(r#"{"type":"chart","payload":{"title":"全局排行","key":"",
+            "chartdata":{"kind":"bar","title":"全局排行","horizontal":true,
+            "value_label":"CRC差值","labels":["GE0/1","GE0/2"],"values":[6576999,3409],
+            "notes":["SW-01","SW-02"]}}}"#).unwrap();
+        let cd = bar.as_chart().unwrap().chartdata.unwrap();
+        assert_eq!(cd.kind, "bar");
+        assert!(cd.horizontal);
+        assert_eq!(cd.labels, vec!["GE0/1", "GE0/2"]);
+        assert_eq!(cd.values[0], 6576999.0);
+
+        let line = parse_line(r#"{"type":"chart","payload":{"title":"延迟走势","key":"ping_latency",
+            "chartdata":{"kind":"line","title":"延迟走势","key":"ping_latency",
+            "series":[{"label":"10.0.0.1","points":[[1.0,12.3],[2.0,15.1]]}],
+            "no_reply":["10.0.0.3"],"x_label":"序号","y_label":"RTT(ms)"}}}"#).unwrap();
+        let cd2 = line.as_chart().unwrap().chartdata.unwrap();
+        assert_eq!(cd2.kind, "line");
+        assert_eq!(cd2.key, "ping_latency");
+        assert_eq!(cd2.series[0].points.len(), 2);
+        assert_eq!(cd2.no_reply, vec!["10.0.0.3"]);
+    }
+}

@@ -1,0 +1,122 @@
+# network-toolkit 功能对账清单（Rust-UI 迁移验收基线）
+
+> 用途：Rust UI 每实现一块，对照本清单打勾，确保「原 Python 功能全部保留」。
+> 数据来源：对 `main.py` / `core/` / `infra/` / `tools/` / `ui/` 的静态提取。
+> 分支：`Rust-UI`。原则：**Python 逻辑层（core/infra/tools/scripts）100% 原样保留，Rust 只重写 ui/ 层**。
+
+## 图例
+- ✅ 已在 Python 侧存在（迁移时保留即可，不需改）
+- ⬜ Rust UI 待实现（逐项打勾）
+- 状态列：`[ ]` 未开始 / `[x]` 已完成 / `[~]` 进行中
+
+---
+
+## 第一部分：框架级功能（core/ + main.py）
+
+| # | 功能 | Python 侧位置 | Rust 侧待实现 | 状态 |
+|---|---|---|---|---|
+| F1 | 插件自动发现（丢 .py 即注册） | `core/registry.py` | ✅ 保留；Rust 读 manifest 生成工具树 | [x] |
+| F2 | 工具白名单 fail-closed + DEV 绕过 | `core/registry.py` | ✅ 保留在 Python | [x] |
+| F3 | 工具 id 冲突自动重命名 | `core/registry.py` | ✅ 保留 | [x] |
+| F4 | 分类排序（CATEGORY_ORDER） | `core/registry.py` | Rust 按 category 渲染左侧树 | [x] |
+| F5 | 任务引擎：Worker 线程 + Queue + 状态机 | `core/task_engine.py` | ✅ 保留；Rust 起子进程消费消息 | [x] |
+| F6 | 7 种消息类型 | `core/message.py` | Rust 按 type 分发到 UI | [x] |
+| F7 | 取消任务（cancel_event） | `core/task_engine.py` | Rust 取消按钮 → Python 子进程 | [x] |
+| F8 | 异常隔离 + 失败原因归类 | `core/errors.py` | ✅ 保留 | [x] |
+| F9 | 并发执行 run_parallel | `core/task_context.py` | ✅ 保留 | [x] |
+| F10 | 结果落盘 summary.json + result.json | `core/result_writer.py` | ✅ 保留 | [x] |
+| F11 | 敏感字段脱敏（审计快照） | `core/errors.py` | ✅ 保留 | [x] |
+| F12 | 审计日志 audit.log | `core/result_writer.py` | ✅ 保留 | [x] |
+| F13 | 应用内定时调度（每工具独立时间点） | `core/scheduler.py` | Rust 做设置/总览界面 | [x] |
+| F14 | Windows 计划任务流水线 | `scripts/daily_crc.py` | ✅ 保留（独立 CLI） | [x] |
+| F15 | `--list-tools` / `--selftest` / `--cli` | `main.py` | ✅ 保留；新增 `--bridge` | [x] |
+| F16 | 双通道连接 netmiko/paramiko/telnet | `infra/connector.py` | ✅ 保留 | [x] |
+| F17 | DPAPI 凭证加密（Fernet 降级） | `infra/credential_store.py` | Rust 做管理界面，加密留 Python | [x] |
+| F18 | 厂商配置单点维护 | `infra/vendor_profiles.json` | ✅ 保留 | [x] |
+| F19 | 厂商识别 + CRC 提取 | `infra/vendor_parser.py` | ✅ 保留 | [x] |
+| F20 | 设备清单导入 CSV/TXT/xlsx | `infra/device_loader.py` | Rust 做文件选择，解析留 Python | [x] |
+| F21 | 日志按天轮转 + 保留30天 | `main.py` | ✅ 保留 | [x] |
+
+## 第二部分：UI 框架功能（ui/ 层，需 Rust 复刻）
+
+| # | 功能 | Python 侧文件 | Rust 侧实现要点 | 状态 |
+|---|---|---|---|---|
+| U1 | 主窗口 + 主题切换（深/浅） | `main_window.py` `theme.py` | egui/slint 双主题语义色板 | [x] |
+| U2 | 左侧工具树 | `main_window.py` | 读 manifest 按分类渲染 | [x] |
+| U3 | Schema 驱动参数表单 | `form_builder.py` (653行) | 按 ParamSpec.type 渲染 8 种控件 | [x] |
+| U4 | 参数类型：text/password/int/bool/choice/file/dir/device_list | `form_builder.py` | 逐类型复刻 | [x] |
+| U5 | 表单高级特性：ToolTip、双列自适应、span 跨列、multiline、enabled_when 联动置灰、options_provider 动态选项 | `form_builder.py` | ToolTip=help 文案；enabled_when/multiline 复刻；动态选项经 `param_options` action 后台拉取（下拉显示 label、提交 value，⟳ 重拉对齐 refresh_dynamic_options）；span 以 egui Grid 两列等价实现 | [x] |
+| U6 | 结果表：排序/筛选/导出 | `result_view.py` (505行) | 表格 + 导出 | [x] |
+| U7 | 失败行语义色（跟随主题） | `result_view.py` | 按 status 着色 | [x] |
+| U8 | KPI 条（总数/成功/失败/耗时） | `main_window.py` | 顶部卡片 | [x] |
+| U9 | 运行日志面板（等级配色） | `log_view.py` | 消费 log 消息 | [x] |
+| U10 | 进度条 + 取消按钮 | `main_window.py` | 消费 progress 消息 | [x] |
+| U11 | 图表网格卡片（放大/悬浮取值/导出） | `chart_view.py` (1094行) | 图表数据化 + egui_plot | [x] |
+| U12 | 实时折线图（Ping） | `ping_chart.py` | 消费实时数据 | [x] |
+| U13 | 网段扫描可视化（256格 + 点击深度扫描 + SMB开关） | `host_scan_view.py` (485行) | 消费 hostscan 消息 | [x] |
+| U14 | 定时设置窗口 | `auto_task_dialog.py` (443行) | 设置界面，逻辑留 Python | [x] |
+| U15 | 定时总览窗口（下次时间/状态/上次结果） | `schedule_overview.py` | 读 Python 调度状态 | [x] |
+| U16 | 凭证管理窗口 | `credential_dialog.py` | 界面在 Rust，加密留 Python | [x] |
+| U17 | 历史结果秒开（紧凑 JSON 索引） | `result_view.py` | 复用 Python 索引 | [x] |
+| U18 | 运行时图标生成 | `icons.py` | egui Painter 矢量绘制 21 种图标（24x24 设计稿对齐 `_STROKE=1.8`），随主题换色、无位图资源；顶栏/运行/取消/导出/历史按钮已接入 | [x] |
+| U19 | 高分屏 DPI 感知（125%~175%） | `dpi.py` | egui 原生缩放 | [x] |
+| U20 | 双标签页策略（按 output_tabs 渲染） | `main_window.py` | 按工具声明渲染 tab | [x] |
+| U21 | wip 工具点击提示「开发中」 | `main_window.py` | 保留该行为 | [x] |
+
+## 第三部分：13 个工具（参数 + 输出，Rust 表单/表格须逐项匹配）
+
+> 以下每个工具的参数（ParamSpec）与结果列（result_columns）均已在 Python 侧实现（✅ 保留）。
+> Rust 侧需：① 按参数渲染表单；② 按 output_tabs 渲染输出标签页；③ 按 result_columns 渲染结果表。
+
+### 采集分析类
+
+| 工具 id | 名称 | 参数（key: type, 默认/范围） | 结果列数 | 输出标签页 |
+|---|---|---|---|---|
+| `batch_backup` | 设备配置备份 | devices:device_list(必); concurrency:int(10,1-50); timeout:int(30,5-300); archive_dir:dir | 7 | 默认(result/log/summary) |
+| `crc_compare` | 接口CRC对比分析 | auto_root:dir; yesterday_dir:dir; today_dir:dir; out_dir:dir | 9 | result/log/summary |
+| `crc_trend` | CRC趋势分析 | date:choice(动态); show_global:bool(T); show_worsening:bool(T); worsen_days:int(3,2-30); show_vendor:bool(F); show_device:bool(F); device:choice(动态); max_devices:int(5,1-30); show_trend:bool(F); iface:text; top_n:int(20,1-100); log_axis:bool(T) | 3 | chart/log/summary |
+| `iface_collect` | 接口信息采集 | devices:device_list(必); concurrency:int(5,1-50); timeout:int(40,5-300); archive_dir:dir; backup_config:bool(F); backup_dir:dir | 7 | 默认 |
+| `iface_desc` | 接口描述采集 [wip] | devices:device_list(必); concurrency:int(10,1-50); timeout:int(30,5-300) | 6 | 默认 |
+| `demo_scan` | 演示：批量模拟采集 | count:int(20,1-200); concurrency:int(10,1-50); fail_rate:int(15,0-100) | 6 | 默认 |
+
+### 检测类
+
+| 工具 id | 名称 | 参数 | 结果列数 | 输出标签页 |
+|---|---|---|---|---|
+| `host_scan` | 网段存活IP扫描 | network:text(必,192.168.1.0/24); timeout_ms:int(600,100-3000); concurrency:int(64,1-256); ttl:int(255,1-255) | 7 | hostscan/result/log/summary |
+| `ping_check` | 批量 Ping 检测 | target_mode:choice(单主机/多主机/网段/设备清单); single_target:text; multi_targets:text(multiline,span2); cidr:text; devices:device_list; engine:choice(系统ping/pythonping); run_mode:choice(持续ping/指定包数); packet_size:int(64,32-1024); ttl:int(255,1-255); timeout_ms:int(500,100-2000); interval_ms:int(1500,100-10000); dns_attempts:int(3,1-5); chart_refresh_ms:int(500,100-5000); duration_sec:int(60,1-3600); packet_count:int(4,1-20); concurrency:int(20,1-100) | 16 | result/chart/log/summary |
+
+### 解析类 / 会话管理类 / 检查类 / 工具类
+
+| 工具 id | 名称 | 参数 | 结果列数 | 备注 |
+|---|---|---|---|---|
+| `ip_extract` | 接口IP/管理口提取 [wip] | folder:dir(必); mode:choice(接口地址/管理环回口) | 9 | |
+| `session_extract` | 会话信息提取 [wip] | folder:dir(必); mode:choice(主机信息/仅文件名) | 5 | |
+| `session_rename` | 会话Hostname修改 [wip] | folder:dir(必); manifest:file(必) | 5 | |
+| `session_sync` | 会话配置同步 [wip] | base_file:file(必); folder:dir(必) | 4 | |
+| `zte_check` | 中兴交换机合规检查 [wip] | devices:device_list(必); concurrency:int(10,1-50); timeout:int(30,5-300) | 6 | |
+| `ip_calc` | IP/CIDR转换计算 [wip] | input_file:file(必) | 7 | |
+
+> **wip 工具说明**：`iface_desc`/`ip_calc`/`ip_extract`/`session_*`/`zte_check` 在 Python 侧标记为「开发中」，点击只提示不进入。用户要求全量保留——Rust 侧同样保留其行为（可跑通则开放，未完善则保持 wip 提示），**任何工具都不删除、不静默丢弃**。
+
+## 第四部分：跨进程契约（bridge 层，新增）
+
+| # | 契约 | 状态 |
+|---|---|---|
+| B1 | `--bridge <tool_id>` 入口：复用 run_cli 的参数解析 + TaskEngine | [x] |
+| B2 | emit → stdout 逐行 JSON（Message 序列化） | [x] |
+| B3 | stdin：Rust 下发 cancel / 参数 | [x] |
+| B4 | chart 消息数据化（Figure → 结构化数据，解决跨进程不可传对象） | [x] |
+| B5 | hostscan 消息透传（纯数据，本就可序列化） | [x] |
+| B6 | `--list-tools --json` 导出 manifest（工具 + ParamSpec + output_tabs） | [x] |
+
+---
+
+## 完成度统计
+
+- 框架级功能：21 项
+- UI 框架功能：21 项
+- 工具：13 个（参数总计 约 70+ 个字段）
+- 跨进程契约：6 项
+
+**总计约 61 个功能点 + 70+ 参数字段。Rust UI 完成一项，把对应 `[ ]` 改为 `[x]`。**

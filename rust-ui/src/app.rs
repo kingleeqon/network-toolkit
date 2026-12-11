@@ -1,0 +1,1612 @@
+//! Windows 目标下的 egui 主界面。
+//! 复用 Python 逻辑层：启动即读 manifest，运行工具即 spawn `--bridge` 子进程。
+//! 覆盖对账清单 UI 层 U1-U10 / U20 / U21；U11 图表、U13 扫描可视化在 B4 数据化后接入。
+use network_toolkit_ui::bridge::{call_action, load_manifest, run_action, BridgeEvent, BridgeSession};
+use network_toolkit_ui::model::{
+    ChartData, ControlInfo, CredItem, DailyConfig, DeepInfo, HostScanPayload, Manifest, ParamSpec,
+    RawMessage, ScheduleEntry, Tool,
+};
+use eframe::egui;
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::Receiver;
+
+pub fn run() {
+    configure_fonts_once();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 820.0])
+            .with_min_inner_size([900.0, 600.0])
+            .with_title("network-toolkit（Rust UI）"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "network-toolkit",
+        options,
+        Box::new(|_cc| Box::new(MainApp::new())),
+    )
+    .expect("GUI 启动失败");
+}
+
+/// 加载 CJK 字体（微软雅黑/宋体），否则 egui 默认字体显示中文为方块。
+/// 只做一次，字体定义在 App::new 里通过 ctx 设置。
+fn configure_fonts_once() {
+    // 实际设置在 MainApp::new 的 ctx 上完成，这里保留扩展点。
+}
+
+fn install_cjk_font(ctx: &egui::Context) {
+    let candidates = [
+        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/msyhbd.ttc",
+        "C:/Windows/Fonts/simsun.ttc",
+    ];
+    let mut fonts = egui::FontDefinitions::default();
+    for path in candidates.iter() {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(
+                "cjk".to_string(),
+                egui::FontData::from_owned(bytes),
+            );
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .insert(0, "cjk".to_string());
+            fonts
+                .families
+                .entry(egui::FontFamily::Monospace)
+                .or_default()
+                .insert(0, "cjk".to_string());
+            break;
+        }
+    }
+    ctx.set_fonts(fonts);
+}
+
+#[derive(Clone, Debug)]
+enum FormValue {
+    Text(String),
+    Int(String),
+    Bool(bool),
+    Choice(String),
+}
+impl FormValue {
+    fn as_param(&self) -> String {
+        match self {
+            FormValue::Text(s) | FormValue::Int(s) | FormValue::Choice(s) => s.clone(),
+            FormValue::Bool(b) => if *b { "true".into() } else { "false".into() },
+        }
+    }
+    fn from_spec(p: &ParamSpec) -> Self {
+        match p.kind.as_str() {
+            "bool" => FormValue::Bool(
+                p.default.as_bool().unwrap_or(false)
+                    || p.default_str() == "true",
+            ),
+            "choice" => FormValue::Choice(p.default_str()),
+            "int" => FormValue::Int(p.default_str()),
+            _ => FormValue::Text(p.default_str()),
+        }
+    }
+}
+
+/// 网段扫描状态（U13）：16×16 格 + 深度扫描详情。
+#[derive(Default)]
+struct HostScanState {
+    ips: Vec<String>,                          // 本次扫描目标
+    cells: HashMap<String, (bool, Option<f64>, Option<i64>, String)>, // ip -> (alive, rtt, ttl, name)
+    alive: i64,
+    dead: i64,
+    total: i64,
+    scanning: Option<String>,                  // 正在深度扫描的 ip
+    detail_ip: String,
+    detail: Option<DeepInfo>,
+}
+
+/// 定时设置窗口状态（U14）：编辑每日流水线配置。
+#[derive(Default)]
+struct DailyDialogState {
+    open: bool,
+    cfg: DailyConfig,
+    msg: String,
+}
+
+/// 定时总览窗口状态（U15）。
+#[derive(Default)]
+struct ScheduleDialogState {
+    open: bool,
+    entries: Vec<ScheduleEntry>,
+    running: String,
+    msg: String,
+}
+
+/// 凭证管理窗口状态（U16）。密码只填不回显。
+#[derive(Default)]
+struct CredentialDialogState {
+    open: bool,
+    items: Vec<CredItem>,
+    edit_name: String,
+    edit_user: String,
+    edit_secret: String,
+    edit_enable: String,
+    msg: String,
+}
+
+/// 历史结果窗口状态（U17）。
+#[derive(Default)]
+struct HistoryDialogState {
+    open: bool,
+    items: Vec<HistoryItem>,
+    msg: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct HistoryItem {
+    #[serde(default)] pub dir: String,
+    #[allow(dead_code)]
+    #[serde(default)] pub path: String,
+    #[serde(default)] pub started_at: String,
+    #[serde(default)] pub status: String,
+    #[serde(default)] pub stats: serde_json::Value,
+}
+impl Default for HistoryItem {
+    fn default() -> Self { Self { dir: String::new(), path: String::new(), started_at: String::new(), status: String::new(), stats: serde_json::Value::Null } }
+}
+
+struct MainApp {
+    // 环境与清单
+    python: String,
+    app_dir: String,
+    manifest: Option<Manifest>,
+    manifest_error: Option<String>,
+    // 选择状态
+    selected: Option<String>,
+    forms: HashMap<String, HashMap<String, FormValue>>,
+    // 动态选项（U5）：key = "tool_id/param_key" -> [(label, value)]
+    dyn_options: HashMap<String, Vec<(String, String)>>,
+    dyn_pending: HashSet<String>,
+    dyn_rxs: Vec<Receiver<(String, Vec<(String, String)>)>>,
+    // 运行会话与结果
+    session: Option<BridgeSession>,
+    result_cols: Vec<String>,
+    result_rows: Vec<Vec<String>>,
+    charts: Vec<ChartData>,      // 图表结构化数据（B4/U11/U12）
+    hostscan: HostScanState,     // 网段扫描（U13）
+    deep_rx: Option<Receiver<BridgeEvent>>, // 深度扫描独立进程的事件流
+    smb_enabled: bool,           // SMB 探测开关
+    daily_dlg: DailyDialogState,
+    schedule_dlg: ScheduleDialogState,
+    cred_dlg: CredentialDialogState,
+    // 结果表增强（U6/U17）
+    sort_col: Option<usize>,
+    sort_asc: bool,
+    filter_text: String,
+    export_path: String,
+    export_msg: String,
+    history_dlg: HistoryDialogState,
+    logs: Vec<(String, String)>, // (level, msg)
+    progress: (i64, i64, String),
+    control: Option<ControlInfo>,
+    active_tab: String,
+    // 外观
+    dark: bool,
+    wip_notice: Option<String>,
+}
+
+impl MainApp {
+    fn new() -> Self {
+        let python = std::env::var("NT_PYTHON").unwrap_or_else(|_| "python.exe".into());
+        let app_dir = std::env::var("NT_APP_DIR").unwrap_or_else(|_| {
+            // 默认：exe 在 <repo>/rust-ui/target/... 时向上找仓库根；打包后与 exe 同目录
+            let exe = std::env::current_exe().ok();
+            let dir = exe
+                .and_then(|p| p.parent().map(|x| x.to_path_buf()))
+                .unwrap_or_default();
+            dir.to_string_lossy().into_owned()
+        });
+        let mut app = Self {
+            python,
+            app_dir,
+            manifest: None,
+            manifest_error: None,
+            selected: None,
+            forms: HashMap::new(),
+            dyn_options: HashMap::new(),
+            dyn_pending: HashSet::new(),
+            dyn_rxs: Vec::new(),
+            session: None,
+            result_cols: Vec::new(),
+            result_rows: Vec::new(),
+            charts: Vec::new(),
+            hostscan: HostScanState::default(),
+            deep_rx: None,
+            smb_enabled: false,
+            daily_dlg: DailyDialogState::default(),
+            schedule_dlg: ScheduleDialogState::default(),
+            cred_dlg: CredentialDialogState::default(),
+            sort_col: None,
+            sort_asc: true,
+            filter_text: String::new(),
+            export_path: String::new(),
+            export_msg: String::new(),
+            history_dlg: HistoryDialogState::default(),
+            logs: Vec::new(),
+            progress: (0, 0, String::new()),
+            control: None,
+            active_tab: "result".into(),
+            dark: true,
+            wip_notice: None,
+        };
+        app.load_manifest();
+        app
+    }
+
+    /// spawn `python --list-tools-json` 读取工具清单（保住「丢文件即接入」）。
+    fn load_manifest(&mut self) {
+        match load_manifest(&self.python, &self.app_dir) {
+            Ok(m) => self.manifest = Some(m),
+            Err(e) => self.manifest_error = Some(e),
+        }
+    }
+
+    fn tool(&self) -> Option<&Tool> {
+        let id = self.selected.as_ref()?;
+        self.manifest.as_ref()?.tools.iter().find(|t| &t.id == id)
+    }
+
+    fn select_tool(&mut self, id: &str) {
+        self.selected = Some(id.to_string());
+        self.result_rows.clear();
+        self.charts.clear();
+        self.hostscan = HostScanState::default();
+        self.deep_rx = None;
+        self.logs.clear();
+        self.control = None;
+        self.progress = (0, 0, String::new());
+        let tool_clone = self.tool().cloned(); // 关键：clone 断开借用
+        if let Some(t) = tool_clone {
+            self.result_cols = t.result_columns.clone();
+            self.active_tab = t.output_tabs.first().cloned().unwrap_or_else(|| "result".into());
+            if !self.forms.contains_key(id) {
+                let mut m = HashMap::new();
+                for p in &t.params {
+                    m.insert(p.key.clone(), FormValue::from_spec(p));
+                }
+                self.forms.insert(id.to_string(), m);
+            }
+            if t.wip {
+                self.wip_notice = Some(t.name.clone());
+            }
+        }
+    }
+
+    fn start_run(&mut self) {
+        let id = match self.selected.clone() { Some(x) => x, None => return };
+        let tool = match self.tool() { Some(t) => t.clone(), None => return };
+        if tool.wip {
+            self.wip_notice = Some(tool.name.clone());
+            return;
+        }
+        let params: Vec<(String, String)> = self
+            .forms
+            .get(&id)
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_param())).collect())
+            .unwrap_or_default();
+        match BridgeSession::spawn(&self.python, &self.app_dir, &id, &params) {
+            Ok(s) => {
+                self.session = Some(s);
+                self.result_rows.clear();
+                self.charts.clear();
+                self.hostscan = HostScanState::default();
+                self.deep_rx = None;
+                self.logs.clear();
+                self.control = None;
+                self.progress = (0, 0, String::new());
+                self.push_log("INFO", format!("任务开始：{}", tool.name));
+            }
+            Err(e) => self.push_log("ERROR", e),
+        }
+    }
+
+    fn cancel_run(&mut self) {
+        if let Some(s) = self.session.as_mut() {
+            match s.cancel() {
+                Ok(_) => self.push_log("WARN", "已下发取消指令".into()),
+                Err(e) => self.push_log("ERROR", format!("取消失败：{}", e)),
+            }
+        }
+    }
+
+    fn push_log(&mut self, level: &str, msg: String) {
+        self.logs.push((level.to_string(), msg));
+        if self.logs.len() > 5000 {
+            self.logs.remove(0);
+        }
+    }
+
+    /// 应用一条 hostscan 消息到网格状态。
+    fn apply_hostscan(&mut self, h: HostScanPayload) {
+        match h.action.as_str() {
+            "targets" => {
+                self.hostscan.ips = h.ips.clone();
+                self.hostscan.total = h.ips.len() as i64;
+            }
+            "cell" => {
+                let alive = h.alive.as_bool().unwrap_or(false);
+                self.hostscan.cells.insert(h.ip.clone(), (alive, h.rtt, h.ttl, h.name.clone()));
+            }
+            "summary" => {
+                self.hostscan.alive = h.alive.as_i64().unwrap_or(0);
+                self.hostscan.dead = h.dead;
+                self.hostscan.total = h.total;
+            }
+            "deep" => {
+                if let Some(info) = h.info {
+                    self.hostscan.detail_ip = h.ip.clone();
+                    self.hostscan.detail = Some(info);
+                    self.hostscan.scanning = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 点击存活格：spawn 一次性 deep_scan 进程，异步收结果。
+    fn start_deep_scan(&mut self, ip: String, ttl: i64) {
+        self.hostscan.scanning = Some(ip.clone());
+        self.hostscan.detail_ip = ip.clone();
+        self.hostscan.detail = None;
+        let params = vec![
+            ("ip".to_string(), ip.clone()),
+            ("ttl".to_string(), ttl.to_string()),
+            ("smb".to_string(), self.smb_enabled.to_string()),
+            ("do_ports".to_string(), "true".to_string()),
+        ];
+        match run_action(&self.python, &self.app_dir, "deep_scan", &params) {
+            Ok(rx) => self.deep_rx = Some(rx),
+            Err(e) => {
+                self.hostscan.scanning = None;
+                self.push_log("ERROR", format!("深度扫描启动失败：{}", e));
+            }
+        }
+    }
+
+    /// 每帧 drain 深度扫描独立进程的事件。
+    fn drain_deep_events(&mut self) {
+        let events = self.deep_rx.as_ref().map(|rx| {
+            let mut out = Vec::new();
+            while let Ok(ev) = rx.try_recv() { out.push(ev); }
+            out
+        }).unwrap_or_default();
+        let mut finished = false;
+        for ev in events {
+            match ev {
+                BridgeEvent::Message(m) => {
+                    if let Some(h) = m.as_hostscan() {
+                        self.apply_hostscan(h);
+                    }
+                }
+                BridgeEvent::Exited(_) => finished = true,
+                BridgeEvent::IoError(e) => self.push_log("ERROR", format!("深度扫描读取失败：{}", e)),
+                BridgeEvent::BadLine(_) => {}
+            }
+        }
+        if finished { self.deep_rx = None; }
+    }
+
+    // ---- 动态选项（U5）：options_provider 参数经 param_options action 拉取 ----
+
+    /// 后台线程调 `--bridge-action param_options`，结果回 UI 帧合并。
+    /// 拉取失败缓存空列表，避免每帧重试；用户可点 ⟳ 手动刷新。
+    fn fetch_dyn_options(&mut self, tool_id: String, key: String) {
+        let mk = format!("{}/{}", tool_id, key);
+        if self.dyn_pending.contains(&mk) { return; }
+        self.dyn_pending.insert(mk.clone());
+        self.dyn_options.remove(&mk); // 手动刷新场景清掉旧值
+        let (tx, rx) = std::sync::mpsc::channel();
+        let py = self.python.clone();
+        let dir = self.app_dir.clone();
+        self.dyn_rxs.push(rx);
+        std::thread::spawn(move || {
+            let params = vec![
+                ("tool_id".to_string(), tool_id),
+                ("key".to_string(), key),
+            ];
+            let opts = match call_action(&py, &dir, "param_options", &params) {
+                Ok(v) => {
+                    let mut out = Vec::new();
+                    if let Some(arr) = v.get("options").and_then(|x| x.as_array()) {
+                        for o in arr {
+                            out.push((
+                                o.get("label").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                                o.get("value").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                            ));
+                        }
+                    }
+                    out
+                }
+                Err(_) => Vec::new(),
+            };
+            let _ = tx.send((mk, opts));
+        });
+    }
+
+    /// 每帧收编已完成的后台拉取结果。
+    fn drain_dyn_options(&mut self) {
+        if self.dyn_rxs.is_empty() { return; }
+        let mut done: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        self.dyn_rxs.retain(|rx| match rx.try_recv() {
+            Ok(x) => { done.push(x); false }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+        });
+        for (mk, opts) in done {
+            self.dyn_pending.remove(&mk);
+            self.dyn_options.insert(mk, opts);
+        }
+    }
+
+    // ---- 定时 / 凭证管理（U14/U15/U16）----
+    fn load_daily_config(&mut self) {
+        match call_action(&self.python, &self.app_dir, "daily_config_get", &[]) {
+            Ok(v) => {
+                if let Ok(cfg) = serde_json::from_value::<DailyConfig>(v) {
+                    self.daily_dlg.cfg = cfg;
+                    self.daily_dlg.msg = "已加载配置".into();
+                }
+            }
+            Err(e) => self.daily_dlg.msg = format!("加载失败：{}", e),
+        }
+    }
+
+    fn save_daily_config(&mut self) {
+        let c = &self.daily_dlg.cfg;
+        let kv = format!(
+            "devices={};archive_root={};concurrency={};timeout={};skip_collect={};backup_enabled={};backup_root={};daily_time={}",
+            c.devices, c.archive_root, c.concurrency, c.timeout,
+            c.skip_collect, c.backup_enabled, c.backup_root, c.daily_time);
+        let params = vec![("kv".to_string(), kv)];
+        match call_action(&self.python, &self.app_dir, "daily_config_set", &params) {
+            Ok(_) => self.daily_dlg.msg = "已保存配置".into(),
+            Err(e) => self.daily_dlg.msg = format!("保存失败：{}", e),
+        }
+    }
+
+    fn load_schedule(&mut self) {
+        match call_action(&self.python, &self.app_dir, "schedule_list", &[]) {
+            Ok(v) => {
+                if let Ok(d) = serde_json::from_value::<network_toolkit_ui::model::ScheduleData>(v) {
+                    self.schedule_dlg.entries = d.entries;
+                    self.schedule_dlg.running = d.running;
+                    self.schedule_dlg.msg = String::new();
+                }
+            }
+            Err(e) => self.schedule_dlg.msg = format!("加载失败：{}", e),
+        }
+    }
+
+    fn schedule_op(&mut self, op: &str, key: String, at: String, enabled: bool) {
+        let action = format!("schedule_{}", op);
+        let mut params = vec![("key".to_string(), key)];
+        if op == "set" {
+            params.push(("at".to_string(), at));
+            params.push(("enabled".to_string(), enabled.to_string()));
+        }
+        let msg = match call_action(&self.python, &self.app_dir, &action, &params) {
+            Ok(_) => { self.load_schedule(); "操作成功".to_string() }
+            Err(e) => format!("操作失败：{}", e),
+        };
+        self.schedule_dlg.msg = msg;
+    }
+
+    fn load_credentials(&mut self) {
+        match call_action(&self.python, &self.app_dir, "credential_list", &[]) {
+            Ok(v) => {
+                if let Ok(d) = serde_json::from_value::<network_toolkit_ui::model::CredentialData>(v) {
+                    self.cred_dlg.items = d.items;
+                    self.cred_dlg.msg = String::new();
+                }
+            }
+            Err(e) => self.cred_dlg.msg = format!("加载失败：{}", e),
+        }
+    }
+
+    fn save_credential(&mut self) {
+        let name = self.cred_dlg.edit_name.clone();
+        if name.is_empty() {
+            self.cred_dlg.msg = "名称不能为空".into();
+            return;
+        }
+        let params = vec![
+            ("name".to_string(), name),
+            ("username".to_string(), self.cred_dlg.edit_user.clone()),
+            ("secret".to_string(), self.cred_dlg.edit_secret.clone()),
+            ("enable".to_string(), self.cred_dlg.edit_enable.clone()),
+        ];
+        let msg = match call_action(&self.python, &self.app_dir, "credential_set", &params) {
+            Ok(_) => {
+                self.cred_dlg.edit_secret.clear();
+                self.load_credentials();
+                "已保存（密码不回显）".to_string()
+            }
+            Err(e) => format!("保存失败：{}", e),
+        };
+        self.cred_dlg.msg = msg;
+    }
+
+    fn delete_credential(&mut self, name: String) {
+        let params = vec![("name".to_string(), name)];
+        let msg = match call_action(&self.python, &self.app_dir, "credential_delete", &params) {
+            Ok(_) => { self.load_credentials(); "已删除".to_string() }
+            Err(e) => format!("删除失败：{}", e),
+        };
+        self.cred_dlg.msg = msg;
+    }
+
+    // ---- 结果表增强（U6/U17）----
+    fn load_history(&mut self) {
+        let tool_id = self.selected.clone().unwrap_or_default();
+        let params = vec![("tool_id".to_string(), tool_id)];
+        match call_action(&self.python, &self.app_dir, "history_list", &params) {
+            Ok(v) => {
+                #[derive(Deserialize)]
+                struct Wrap { items: Vec<HistoryItem> }
+                match serde_json::from_value::<Wrap>(v) {
+                    Ok(w) => {
+                        self.history_dlg.items = w.items;
+                        self.history_dlg.msg = String::new();
+                    }
+                    Err(e) => self.history_dlg.msg = format!("解析失败：{}", e),
+                }
+            }
+            Err(e) => self.history_dlg.msg = format!("加载失败：{}", e),
+        }
+    }
+
+    fn load_history_result(&mut self, dir: String) {
+        let tool_id = self.selected.clone().unwrap_or_default();
+        let params = vec![
+            ("tool_id".to_string(), tool_id),
+            ("dir".to_string(), dir),
+        ];
+        match call_action(&self.python, &self.app_dir, "history_load", &params) {
+            Ok(v) => {
+                #[derive(Deserialize)]
+                struct Wr { columns: Vec<String>, rows: Vec<Vec<String>> }
+                match serde_json::from_value::<Wr>(v) {
+                    Ok(w) => {
+                        self.result_cols = w.columns;
+                        self.result_rows = w.rows;
+                        self.history_dlg.open = false;
+                        self.history_dlg.msg = String::new();
+                        self.push_log("INFO", "已加载历史结果".into());
+                    }
+                    Err(e) => self.history_dlg.msg = format!("解析失败：{}", e),
+                }
+            }
+            Err(e) => self.history_dlg.msg = format!("加载失败：{}", e),
+        }
+    }
+
+    fn export_current_result(&mut self) {
+        if self.result_rows.is_empty() {
+            self.export_msg = "无结果可导出".into();
+            return;
+        }
+        if self.export_path.trim().is_empty() {
+            self.export_msg = "请填写导出路径".into();
+            return;
+        }
+        let cols = self.result_cols.join("|");
+        let rows_json = serde_json::to_string(&self.result_rows).unwrap_or_else(|_| "[]".into());
+        let params = vec![
+            ("path".to_string(), self.export_path.clone()),
+            ("columns".to_string(), cols),
+            ("rows".to_string(), rows_json),
+        ];
+        self.export_msg = match call_action(&self.python, &self.app_dir, "export_result", &params) {
+            Ok(v) => format!("已导出：{}", v.get("path").and_then(|x| x.as_str()).unwrap_or("")),
+            Err(e) => format!("导出失败：{}", e),
+        };
+    }
+
+    fn drain_events(&mut self) {
+        let events = self.session.as_ref().map(|s| s.try_recv()).unwrap_or_default();
+        for ev in events {
+            match ev {
+                BridgeEvent::Message(m) => {
+                    if let Some(l) = m.as_log() {
+                        self.push_log(&l.level, l.msg);
+                    } else if let Some(p) = m.as_progress() {
+                        self.progress = (p.current, p.total, p.item);
+                    } else if let Some(r) = m.as_result() {
+                        self.result_rows.push(RawMessage::row_to_strings(&r.row));
+                    } else if let Some(c) = m.as_chart() {
+                        if let Some(data) = c.chartdata {
+                            // 实时图（ping 有 key）：同 key 替换，实现「长出来」的刷新效果；
+                            // 静态图（crc_trend key 为空）：追加。
+                            if !data.key.is_empty() {
+                                if let Some(pos) = self.charts.iter().position(|x| x.key == data.key) {
+                                    self.charts[pos] = data;
+                                } else {
+                                    self.charts.push(data);
+                                }
+                            } else {
+                                self.charts.push(data);
+                            }
+                        }
+                    } else if let Some(h) = m.as_hostscan() {
+                        self.apply_hostscan(h);
+                    } else if m.is_control() {
+                        self.control = m.as_control();
+                        if let Some(c) = &self.control {
+                            self.push_log(
+                                "INFO",
+                                format!("任务结束：state={} exit={} 耗时统计 {:?}", c.state, c.exit_code, c.stats),
+                            );
+                        }
+                    }
+                }
+                BridgeEvent::BadLine(line) => self.push_log("WARN", format!("忽略坏行：{}", line)),
+                BridgeEvent::IoError(e) => self.push_log("ERROR", format!("读取失败：{}", e)),
+                BridgeEvent::Exited(code) => {
+                    self.push_log("INFO", format!("子进程退出码：{}", code));
+                    self.session = None; // 进程已结束，释放句柄
+                }
+            }
+        }
+    }
+
+    fn running(&self) -> bool { self.session.is_some() }
+}
+
+impl eframe::App for MainApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        install_cjk_font(ctx);
+        ctx.set_visuals(if self.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+        self.drain_events();
+        self.drain_deep_events();
+        self.drain_dyn_options();
+
+        // ===== 数据先行：把闭包要读的数据 clone 成局部量，闭包内不持有 &self =====
+        let python_label = self.python.clone();
+        let dark = self.dark;
+        let running = self.running();
+        let manifest_err = self.manifest_error.clone();
+        // 工具树：[(category, id, name, wip, selected)]
+        let mut tree: Vec<(String, String, String, bool, bool)> = Vec::new();
+        if let Some(m) = &self.manifest {
+            let mut cats: Vec<String> = m.category_order.clone();
+            for t in &m.tools {
+                if !cats.contains(&t.category) { cats.push(t.category.clone()); }
+            }
+            for cat in &cats {
+                for t in m.tools.iter().filter(|t| &t.category == cat) {
+                    tree.push((cat.clone(), t.id.clone(), t.name.clone(), t.wip,
+                               self.selected.as_deref() == Some(t.id.as_str())));
+                }
+            }
+        }
+        let has_manifest = self.manifest.is_some();
+        let tool = self.tool().cloned(); // Option<Tool> 局部所有权
+
+        // 意图（闭包内只写，闭包外统一执行）
+        let mut want_select: Option<String> = None;
+        let mut want_retry = false;
+        let mut want_run = false;
+        let mut want_cancel = false;
+        let mut want_toggle_theme = false;
+        let mut want_tab: Option<String> = None;
+        let mut want_deep: Option<(String, i64)> = None;  // 深度扫描 (ip, ttl)
+        let mut want_refresh_opts: Vec<String> = Vec::new(); // 动态选项重拉（U5）
+        let mut want_toggle_smb = false;
+        let mut want_open_daily = false;
+        let mut want_open_schedule = false;
+        let mut want_open_cred = false;
+        let mut want_sort: Option<usize> = None;
+        let mut want_export = false;
+        let mut want_history = false;
+        // 表单局部值：[(key, ParamSpec, FormValue, enabled)]
+        let mut form_local: Vec<(String, ParamSpec, FormValue, bool)> = Vec::new();
+        if let Some(t) = &tool {
+            let keys: Vec<String> = t.params.iter().map(|p| p.key.clone()).collect();
+            let form = self.forms.entry(t.id.clone()).or_insert_with(|| {
+                t.params.iter().map(|p| (p.key.clone(), FormValue::from_spec(p))).collect()
+            });
+            for p in &t.params {
+                let v = form.get(&p.key).cloned().unwrap_or_else(|| FormValue::from_spec(p));
+                let enabled = enabled_when_local(p, &keys, form);
+                form_local.push((p.key.clone(), p.clone(), v, enabled));
+            }
+        }
+        let form_tool_id = tool.as_ref().map(|t| t.id.clone());
+        // 动态选项（U5）：选中带 options_provider 的参数时后台拉取（只拉一次，⟳ 可重拉）
+        if let Some(t) = &tool {
+            for p in &t.params {
+                if p.dynamic_options {
+                    let mk = format!("{}/{}", t.id, p.key);
+                    if !self.dyn_options.contains_key(&mk) && !self.dyn_pending.contains(&mk) {
+                        self.fetch_dyn_options(t.id.clone(), p.key.clone());
+                    }
+                }
+            }
+        }
+        let dyn_local = self.dyn_options.clone();
+
+        // ===== 顶部栏 =====
+        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("network-toolkit");
+                ui.separator();
+                ui.label(format!("Python: {}", python_label));
+                ui.separator();
+                use crate::icons::{icon_button, Icon};
+                if icon_button(ui, if dark { Icon::Sun } else { Icon::Contrast },
+                              if dark { "浅色主题" } else { "深色主题" }) { want_toggle_theme = true; }
+                ui.separator();
+                if icon_button(ui, Icon::Clock, "定时设置") { want_open_daily = true; }
+                if icon_button(ui, Icon::Layers, "定时总览") { want_open_schedule = true; }
+                if icon_button(ui, Icon::Key, "凭证管理") { want_open_cred = true; }
+                ui.separator();
+                if running { ui.colored_label(egui::Color32::YELLOW, "运行中…"); }
+                else { ui.label("空闲"); }
+            });
+        });
+
+        // ===== 左侧工具树 =====
+        egui::SidePanel::left("tools").default_width(230.0).show(ctx, |ui| {
+            ui.heading("工具");
+            ui.separator();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if let Some(err) = &manifest_err {
+                    ui.colored_label(egui::Color32::RED, format!("清单加载失败：{}", err));
+                    if ui.button("重试").clicked() { want_retry = true; }
+                } else if has_manifest {
+                    let mut seen_cats: Vec<String> = Vec::new();
+                    for (cat, _, _, _, _) in &tree {
+                        if !seen_cats.contains(cat) {
+                            seen_cats.push(cat.clone());
+                            ui.collapsing(cat.clone(), |ui| render_tree_items(ui, &tree, cat, &mut want_select));
+                        }
+                    }
+                } else {
+                    ui.label("加载中…");
+                }
+            });
+        });
+
+        // ===== 中央区 =====
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let Some(t) = &tool else {
+                ui.centered_and_justified(|ui| { ui.label("请从左侧选择一个工具"); });
+                return;
+            };
+            ui.heading(&t.name);
+            if !t.description.is_empty() { ui.label(&t.description); }
+            ui.separator();
+
+            // 参数表单（Schema 驱动）
+            let tid = form_tool_id.clone().unwrap_or_default();
+            egui::Grid::new("form").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                for (key, spec, val, enabled) in form_local.iter_mut() {
+                    ui.add_enabled(*enabled, egui::Label::new(&spec.label));
+                    let d = dyn_local.get(&format!("{}/{}", tid, key));
+                    let want_refresh = ui.add_enabled_ui(*enabled, |ui| {
+                        render_param(ui, spec, val, d)
+                    }).inner;
+                    if want_refresh { want_refresh_opts.push(key.clone()); }
+                    ui.end_row();
+                }
+            });
+
+            ui.horizontal(|ui| {
+                if crate::icons::icon_button(ui, crate::icons::Icon::Play, "运行") { want_run = true; }
+                if crate::icons::icon_button(ui, crate::icons::Icon::Stop, "取消") { want_cancel = true; }
+                ui.separator();
+                if t.show_kpi {
+                    let (cur, total, _) = self_progress(&self.progress);
+                    ui.label(format!("进度 {}/{}", cur, total));
+                }
+            });
+
+            let (cur, total, item) = self_progress(&self.progress);
+            if total > 0 {
+                ui.add(egui::ProgressBar::new(cur as f32 / total as f32)
+                    .text(format!("{}/{} {}", cur, total, item)));
+            }
+            ui.separator();
+
+            let tabs = if t.output_tabs.is_empty() { vec!["result".to_string(), "log".to_string()] }
+                       else { t.output_tabs.clone() };
+            ui.horizontal(|ui| {
+                for tab in &tabs {
+                    if ui.selectable_label(self.active_tab == *tab, tab_label(tab)).clicked() {
+                        want_tab = Some(tab.clone());
+                    }
+                }
+            });
+            ui.separator();
+
+            let cols = if self.result_cols.is_empty() {
+                (1..=self.result_rows.first().map(|r| r.len()).unwrap_or(1)).map(|i| format!("列{}", i)).collect::<Vec<_>>()
+            } else { self.result_cols.clone() };
+            // 筛选 + 排序（U6）：只在内存里处理展示，不改原始数据（导出也用原始行）
+            let filter_lc = self.filter_text.trim().to_lowercase();
+            let mut view_rows: Vec<Vec<String>> = if filter_lc.is_empty() {
+                self.result_rows.clone()
+            } else {
+                self.result_rows.iter()
+                    .filter(|r| r.iter().any(|c| c.to_lowercase().contains(&filter_lc)))
+                    .cloned().collect()
+            };
+            if let Some(ci) = self.sort_col {
+                view_rows.sort_by(|a, b| {
+                    let av = a.get(ci).map(|s| s.as_str()).unwrap_or("");
+                    let bv = b.get(ci).map(|s| s.as_str()).unwrap_or("");
+                    // 数值列按数值比，否则按字符串
+                    let ord = match (av.parse::<f64>(), bv.parse::<f64>()) {
+                        (Ok(x), Ok(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+                        _ => av.cmp(bv),
+                    };
+                    if self.sort_asc { ord } else { ord.reverse() }
+                });
+            }
+            let logs = &self.logs;
+            let ctrl = &self.control;
+            let charts = &self.charts;
+            let hs = &self.hostscan;
+            let smb = self.smb_enabled;
+            let active = self.active_tab.clone();
+            let sort_col = self.sort_col;
+            let sort_asc = self.sort_asc;
+            let filter = &mut self.filter_text;
+            let exp_path = &mut self.export_path;
+            let exp_msg = &self.export_msg;
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                match active.as_str() {
+                    "result" => render_result_panel(ui, &cols, &view_rows, sort_col, sort_asc,
+                        filter, exp_path, exp_msg, &mut want_sort, &mut want_export, &mut want_history),
+                    "log" => render_logs(ui, logs),
+                    "summary" => render_summary(ui, ctrl),
+                    "chart" => render_charts(ui, charts),
+                    "hostscan" => render_hostscan(ui, hs, smb, &mut want_deep, &mut want_toggle_smb),
+                    _ => { ui.label("未知标签页"); }
+                }
+            });
+        });
+
+        // 定时 / 凭证窗口（U14/U15/U16）：渲染只改 state 与记录意图，实际操作在外层执行
+        let mut want_save_daily = false;
+        let mut sched_op: Option<(String, String, String, bool)> = None; // (op,key,at,enabled)
+        let mut want_save_cred = false;
+        let mut want_del_cred: Option<String> = None;
+        render_daily_window(ctx, &mut self.daily_dlg, &mut want_save_daily);
+        render_schedule_window(ctx, &mut self.schedule_dlg, &mut sched_op);
+        render_credential_window(ctx, &mut self.cred_dlg, &mut want_save_cred, &mut want_del_cred);
+        let mut want_load_history: Option<String> = None;
+        render_history_window(ctx, &mut self.history_dlg, &mut want_load_history);
+
+        // wip 提示
+        if let Some(name) = self.wip_notice.clone() {
+            egui::Window::new("功能开发中").collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.label(format!("「{}」功能还在开发中，敬请期待。", name));
+                if ui.button("知道了").clicked() { self.wip_notice = None; }
+            });
+        }
+
+        // ===== 统一执行意图 =====
+        if want_toggle_theme { self.dark = !self.dark; }
+        if want_retry { self.load_manifest(); }
+        if want_open_daily { self.daily_dlg.open = true; self.load_daily_config(); }
+        if want_open_schedule { self.schedule_dlg.open = true; self.load_schedule(); }
+        if want_open_cred { self.cred_dlg.open = true; self.load_credentials(); }
+        if want_save_daily { self.save_daily_config(); }
+        if let Some((op, key, at, enabled)) = sched_op { self.schedule_op(&op, key, at, enabled); }
+        if want_save_cred { self.save_credential(); }
+        if let Some(name) = want_del_cred { self.delete_credential(name); }
+        if let Some(ci) = want_sort {
+            if self.sort_col == Some(ci) { self.sort_asc = !self.sort_asc; }
+            else { self.sort_col = Some(ci); self.sort_asc = true; }
+        }
+        if want_export { self.export_current_result(); }
+        if want_history { self.history_dlg.open = true; self.load_history(); }
+        if let Some(dir) = want_load_history { self.load_history_result(dir); }
+        if let Some(id) = want_select { self.select_tool(&id); }
+        if let Some(tab) = want_tab { self.active_tab = tab; }
+        if want_toggle_smb { self.smb_enabled = !self.smb_enabled; }
+        if let Some((ip, ttl)) = want_deep { self.start_deep_scan(ip, ttl); }
+        for key in want_refresh_opts {
+            if let Some(id) = form_tool_id.clone() { self.fetch_dyn_options(id, key); }
+        }
+        if want_run { self.start_run(); }
+        if want_cancel { self.cancel_run(); }
+        // 把局部表单值写回 self.forms
+        if let Some(id) = form_tool_id {
+            let form = self.forms.entry(id).or_default();
+            for (key, _, val, _) in form_local {
+                form.insert(key, val);
+            }
+        }
+    }
+}
+
+fn tab_label(tab: &str) -> String {
+    match tab {
+        "result" => "结果".into(),
+        "log" => "日志".into(),
+        "summary" => "汇总".into(),
+        "chart" => "图表".into(),
+        "hostscan" => "扫描".into(),
+        other => other.to_string(),
+    }
+}
+
+/// enabled_when 本地判定：从 form 局部值里取条件字段，避免借用 self。
+fn enabled_when_local(p: &ParamSpec, _keys: &[String], form: &HashMap<String, FormValue>) -> bool {
+    let Some(cond) = &p.enabled_when else { return true; };
+    let key = cond.get("key").and_then(|v| v.as_str()).unwrap_or("");
+    let cur = form.get(key).map(|v| v.as_param()).unwrap_or_default();
+    let target = cond.get("value").map(|v| v.to_string()).unwrap_or_default();
+    let op = cond.get("op").and_then(|v| v.as_str()).unwrap_or("");
+    match op {
+        "==" | "=" => cur == target.trim_matches('"'),
+        "!=" => cur != target.trim_matches('"'),
+        ">" => cur.parse::<f64>().unwrap_or(0.0) > target.parse::<f64>().unwrap_or(0.0),
+        "<" => cur.parse::<f64>().unwrap_or(0.0) < target.parse::<f64>().unwrap_or(0.0),
+        "nonempty" | "truthy" => !cur.is_empty() && cur != "false" && cur != "0",
+        _ => true,
+    }
+}
+
+/// 工具树某一分类下的条目渲染；点击只记录 id，实际选择在外层执行。
+fn render_tree_items(
+    ui: &mut egui::Ui,
+    tree: &[(String, String, String, bool, bool)],
+    cat: &str,
+    want_select: &mut Option<String>,
+) {
+    for (c, id, name, wip, selected) in tree {
+        if c != cat { continue; }
+        let label = if *wip { format!("{} (开发中)", name) } else { name.clone() };
+        if ui.selectable_label(*selected, label).clicked() {
+            *want_select = Some(id.clone());
+        }
+    }
+}
+
+fn self_progress(p: &(i64, i64, String)) -> (i64, i64, String) {
+    (p.0, p.1, p.2.clone())
+}
+
+/// 参数控件渲染（纯函数，不碰 self）。返回 true 表示请求刷新动态选项。
+/// 动态选项（U5）：下拉显示 label、提交 value（与 form_builder 的 _choice_map 语义一致）。
+fn render_param(
+    ui: &mut egui::Ui,
+    p: &ParamSpec,
+    val: &mut FormValue,
+    dyn_opts: Option<&Vec<(String, String)>>,
+) -> bool {
+    let opts = p.options_str();
+    match p.kind.as_str() {
+        "bool" => { if let FormValue::Bool(b) = val { ui.checkbox(b, ""); } }
+        "int" => {
+            if let FormValue::Int(s) = val {
+                let mut n: i64 = s.parse().unwrap_or(0);
+                let min = p.min.unwrap_or(i64::MIN as f64) as i64;
+                let max = p.max.unwrap_or(i64::MAX as f64) as i64;
+                if ui.add(egui::DragValue::new(&mut n).clamp_range(min..=max)).changed() {
+                    *s = n.to_string();
+                }
+            }
+        }
+        "choice" | "combo" => {
+            if let FormValue::Choice(s) = val {
+                if !opts.is_empty() {
+                    // 静态选项：label 即值
+                    egui::ComboBox::from_id_source(&p.key).selected_text(s.as_str()).show_ui(ui, |ui| {
+                        for o in &opts { if ui.selectable_label(s == o, o).clicked() { *s = o.clone(); } }
+                    });
+                } else if let Some(dopts) = dyn_opts.filter(|o| !o.is_empty()) {
+                    // 动态选项：显示 label，存 value
+                    let cur_label = dopts.iter().find(|(_, v)| v == s)
+                        .map(|(l, _)| l.clone()).unwrap_or_else(|| s.clone());
+                    egui::ComboBox::from_id_source(&p.key).selected_text(cur_label).show_ui(ui, |ui| {
+                        for (l, v) in dopts { if ui.selectable_label(v == s, l).clicked() { *s = v.clone(); } }
+                    });
+                } else {
+                    egui::ComboBox::from_id_source(&p.key)
+                        .selected_text(if p.dynamic_options { "（选项加载中…）" } else { s.as_str() })
+                        .show_ui(ui, |ui| { ui.label("（选项加载中…）"); });
+                }
+                if p.dynamic_options {
+                    // 历史缓存预热完成后重拉（对应 refresh_dynamic_options）
+                    if ui.small_button("⟳").on_hover_text("重新拉取选项（历史数据预热完成后点击）").clicked() {
+                        return true;
+                    }
+                }
+            }
+        }
+        "file" | "dir" | "device_list" => {
+            if let FormValue::Text(s) = val {
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(s);
+                    ui.label("← 输入或粘贴路径");
+                });
+            }
+        }
+        _ => {
+            if let FormValue::Text(s) = val {
+                if p.multiline { ui.text_edit_multiline(s); }
+                else { ui.text_edit_singleline(s); }
+                if !p.placeholder.is_empty() && s.is_empty() {
+                    ui.label(egui::RichText::new(&p.placeholder).small().weak());
+                }
+            }
+        }
+    }
+    if !p.help.is_empty() { ui.label(egui::RichText::new(&p.help).small().weak()); }
+    false
+}
+
+fn render_logs(ui: &mut egui::Ui, logs: &[(String, String)]) {
+    for (level, msg) in logs {
+        let color = match level.as_str() {
+            "ERROR" => egui::Color32::RED,
+            "WARN" => egui::Color32::YELLOW,
+            _ => egui::Color32::LIGHT_GRAY,
+        };
+        ui.horizontal(|ui| {
+            ui.colored_label(color, format!("[{}]", level));
+            ui.label(msg);
+        });
+    }
+}
+
+fn render_summary(ui: &mut egui::Ui, ctrl: &Option<ControlInfo>) {
+    if let Some(c) = ctrl {
+        ui.label(format!("任务 ID：{}", c.task_id));
+        ui.label(format!("状态：{}", c.state));
+        ui.label(format!("退出码：{}", c.exit_code));
+        ui.label(format!("输出目录：{}", c.output_dir));
+        ui.separator();
+        ui.label(format!("总数 {} / 成功 {} / 部分 {} / 失败 {} / 跳过 {}",
+            c.stats.total, c.stats.success, c.stats.partial, c.stats.fail, c.stats.skipped));
+    } else { ui.label("暂无汇总"); }
+}
+
+/// 图表页（U11/U12）：按 chartdata 渲染网格卡片。
+/// line 用 egui_plot（原生悬浮取值/放大）；bar 用原生带色条（稳定跨版本）。
+fn render_charts(ui: &mut egui::Ui, charts: &[ChartData]) {
+    if charts.is_empty() {
+        ui.centered_and_justified(|ui| {
+            ui.label("暂无图表数据（运行 crc_trend / ping_check 后显示）");
+        });
+        return;
+    }
+    // 多图：每行一张卡片，留出窄屏可读性
+    for (i, c) in charts.iter().enumerate() {
+        ui.push_id(format!("chart_{}_{}", c.key, i), |ui| {
+            egui::Frame::none()
+                .fill(ui.visuals().extreme_bg_color)
+                .stroke(egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color))
+                .rounding(egui::Rounding::same(6.0))
+                .inner_margin(egui::Margin::same(10.0))
+                .show(ui, |ui| {
+                    ui.strong(&c.title);
+                    if !c.key.is_empty() {
+                        ui.label(egui::RichText::new(&c.key).small().weak());
+                    }
+                    ui.separator();
+                    match c.kind.as_str() {
+                        "line" => render_line_chart(ui, c),
+                        "bar" => render_bar_chart(ui, c),
+                        _ => { ui.label("未知图表类型"); }
+                    }
+                });
+            ui.add_space(8.0);
+        });
+    }
+}
+
+/// 折线图（ping 延迟走势 / crc 走势对比）：egui_plot 原生支持悬浮取值与框选放大。
+fn render_line_chart(ui: &mut egui::Ui, c: &ChartData) {
+    if c.series.is_empty() {
+        ui.label("（无数据点）");
+        return;
+    }
+    let y_label = if c.y_label.is_empty() { "值".to_string() } else { c.y_label.clone() };
+    let x_label = if c.x_label.is_empty() { "序号".to_string() } else { c.x_label.clone() };
+    let color_list = [
+        egui::Color32::from_rgb(231, 76, 60),
+        egui::Color32::from_rgb(52, 152, 219),
+        egui::Color32::from_rgb(46, 204, 113),
+        egui::Color32::from_rgb(155, 89, 182),
+        egui::Color32::from_rgb(241, 196, 15),
+    ];
+    egui_plot::Plot::new(format!("plot_{}", c.key))
+        .height(220.0)
+        .legend(egui_plot::Legend::default())
+        .x_axis_label(x_label)
+        .y_axis_label(y_label)
+        .allow_zoom(true)
+        .allow_scroll(true)
+        .show(ui, |plot_ui| {
+            for (idx, s) in c.series.iter().enumerate() {
+                let pts: Vec<[f64; 2]> = s.points.iter()
+                    .filter(|p| p.len() >= 2)
+                    .map(|p| [p[0], p[1]])
+                    .collect();
+                if pts.is_empty() { continue; }
+                plot_ui.line(
+                    egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
+                        .name(&s.label)
+                        .color(color_list[idx % color_list.len()])
+                        .width(2.0),
+                );
+            }
+            // 每日 diff + 累计第二条线（crc_trend 走势图）
+            if !c.secondary.is_empty() {
+                let pts: Vec<[f64; 2]> = c.secondary.iter().enumerate()
+                    .map(|(i, v)| [i as f64, *v]).collect();
+                plot_ui.line(
+                    egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
+                        .name(if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label })
+                        .color(egui::Color32::from_rgb(52, 152, 219))
+                        .width(1.6),
+                );
+            }
+        });
+    if !c.no_reply.is_empty() {
+        ui.colored_label(egui::Color32::RED,
+            format!("无回包目标：{}", c.no_reply.join("、")));
+    }
+}
+
+/// 条形图（crc_trend 排行 / ping 丢包率）：原生带色条 + 悬浮 note。
+fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
+    if c.labels.is_empty() {
+        ui.label("（无数据）");
+        return;
+    }
+    let max_abs = c.values.iter().map(|v| v.abs()).fold(0.0_f64, f64::max).max(1.0);
+    let vl = if c.value_label.is_empty() { "值".to_string() } else { c.value_label.clone() };
+    ui.label(egui::RichText::new(format!("单位：{}", vl)).small().weak());
+    for (i, label) in c.labels.iter().enumerate() {
+        let val = c.values.get(i).copied().unwrap_or(0.0);
+        let note = c.notes.get(i).cloned().unwrap_or_default();
+        let frac = (val.abs() / max_abs).min(1.0) as f32;
+        // 值<=0 用绿色（CRC 回落），否则红色（增长）
+        let color = if val <= 0.0 {
+            egui::Color32::from_rgb(39, 174, 96)
+        } else {
+            egui::Color32::from_rgb(231, 76, 60)
+        };
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(label).small().monospace());
+            let bar = egui::ProgressBar::new(frac)
+                .fill(color)
+                .desired_width(160.0)
+                .text(format!("{}", fmt_num(val)));
+            ui.add(bar);
+            if !note.is_empty() {
+                ui.label(egui::RichText::new(&note).small().weak());
+            }
+        });
+    }
+    // 纵向 + 累计第二序列：也用 egui_plot 补充一条对比线
+    if !c.secondary.is_empty() {
+        ui.separator();
+        let pts: Vec<[f64; 2]> = c.secondary.iter().enumerate()
+            .map(|(i, v)| [i as f64, *v]).collect();
+        egui_plot::Plot::new(format!("plot_bar2_{}", c.key))
+            .height(160.0)
+            .show(ui, |plot_ui| {
+                plot_ui.line(
+                    egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
+                        .name("累计")
+                        .color(egui::Color32::from_rgb(52, 152, 219)),
+                );
+            });
+    }
+}
+
+fn fmt_num(v: f64) -> String {
+    if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{:.2}", v) }
+}
+
+/// 网段扫描标签页（U13）：16×16 网格 + 图例 + SMB 开关 + 深度扫描详情。
+fn render_hostscan(
+    ui: &mut egui::Ui,
+    hs: &HostScanState,
+    smb: bool,
+    want_deep: &mut Option<(String, i64)>,
+    want_toggle_smb: &mut bool,
+) {
+    if hs.ips.is_empty() {
+        ui.centered_and_justified(|ui| {
+            ui.label("暂无扫描数据（运行「网段存活IP扫描」后显示 16×16 网格）");
+        });
+        return;
+    }
+    // 顶部：统计 + SMB 开关 + 图例
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(format!("扫描 {} 个IP：存活 {} / 离线 {} / 已处理 {}",
+            hs.total, hs.alive, hs.dead, hs.cells.len()));
+        ui.separator();
+        let smb_label = if smb { "SMB探测：开" } else { "SMB探测：关" };
+        let smb_color = if smb { egui::Color32::from_rgb(231, 76, 60) } else { egui::Color32::GRAY };
+        if ui.add(egui::Button::new(egui::RichText::new(smb_label).color(smb_color))).clicked() {
+            *want_toggle_smb = true;
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (txt, color) in [
+            ("存活", egui::Color32::from_rgb(52, 211, 153)),
+            ("离线", egui::Color32::from_rgb(248, 113, 113)),
+            ("未扫描", egui::Color32::from_rgb(100, 116, 139)),
+            ("扫描中", egui::Color32::from_rgb(34, 211, 238)),
+        ] {
+            ui.colored_label(color, "■");
+            ui.label(egui::RichText::new(txt).small());
+        }
+    });
+    ui.separator();
+
+    // 网格（左） + 详情（右），2:1
+    ui.horizontal_top(|ui| {
+        let grid_w = ui.available_width() * 0.62;
+        ui.allocate_ui_with_layout(
+            egui::Vec2::new(grid_w, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                let cols = 16usize;
+                let cell_w = ((grid_w - 8.0) / cols as f32).max(28.0);
+                egui::Grid::new("host_grid").num_columns(cols).spacing([2.0, 2.0]).show(ui, |ui| {
+                    for (i, ip) in hs.ips.iter().enumerate() {
+                        let (alive, _rtt, ttl, _name) = hs.cells.get(ip)
+                            .cloned()
+                            .unwrap_or((false, None, None, String::new()));
+                        let scanned = hs.cells.contains_key(ip);
+                        let is_scanning = hs.scanning.as_deref() == Some(ip.as_str());
+                        let (fill, text_color) = if is_scanning {
+                            (egui::Color32::from_rgb(34, 211, 238), egui::Color32::BLACK)
+                        } else if !scanned {
+                            (egui::Color32::from_rgb(71, 85, 105), egui::Color32::LIGHT_GRAY)
+                        } else if alive {
+                            (egui::Color32::from_rgb(52, 211, 153), egui::Color32::BLACK)
+                        } else {
+                            (egui::Color32::from_rgb(248, 113, 113), egui::Color32::BLACK)
+                        };
+                        let last = ip.rsplit('.').next().unwrap_or(ip);
+                        let btn = egui::Button::new(egui::RichText::new(last).small().color(text_color))
+                            .fill(fill)
+                            .min_size(egui::Vec2::new(cell_w, 26.0));
+                        let clickable = scanned && alive;
+                        let resp = ui.add(btn);
+                        if clickable && resp.clicked() {
+                            *want_deep = Some((ip.clone(), ttl.unwrap_or(255)));
+                        }
+                        if resp.hovered() && clickable {
+                            resp.on_hover_text(format!("{}（存活，点击深度扫描）", ip));
+                        } else if resp.hovered() {
+                            resp.on_hover_text(format!("{}（{}）", ip,
+                                if scanned { if alive { "存活" } else { "离线" } } else { "未扫描" }));
+                        }
+                        if (i + 1) % cols == 0 { ui.end_row(); }
+                    }
+                });
+            },
+        );
+        ui.separator();
+        ui.allocate_ui_with_layout(
+            egui::Vec2::new(ui.available_width(), 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| render_scan_detail(ui, hs),
+        );
+    });
+}
+
+/// 深度扫描详情面板：主机信息卡 + 服务徽章 + 端口列表（对齐原 Python 展示）。
+fn render_scan_detail(ui: &mut egui::Ui, hs: &HostScanState) {
+    ui.strong("主机详情");
+    if let Some(ip) = &hs.scanning {
+        ui.colored_label(egui::Color32::from_rgb(34, 211, 238), format!("深度扫描中：{} …", ip));
+        return;
+    }
+    let Some(info) = &hs.detail else {
+        ui.label("点击存活格查看 OS/厂商/端口详情");
+        return;
+    };
+    ui.label(format!("IP：{}", info.ip));
+    let hostname = if info.hostname.is_empty() { "-" } else { &info.hostname };
+    ui.label(format!("主机名：{}", hostname));
+    let vendor = if info.vendor.is_empty() { "-" } else { &info.vendor };
+    ui.label(format!("厂商：{}", vendor));
+    ui.label(format!("OS推测：{}（TTL {:?}）", info.os, info.ttl));
+    if !info.sysdescr.is_empty() {
+        ui.label(egui::RichText::new(&info.sysdescr).small().weak());
+    }
+    if !info.error.is_empty() {
+        ui.colored_label(egui::Color32::RED, &info.error);
+    }
+    ui.separator();
+    // 服务徽章（常见端口）
+    const BADGES: [(i64, &str); 12] = [
+        (22, "SSH"), (3389, "RDP"), (5900, "VNC"), (21, "FTP"),
+        (23, "Telnet"), (512, "Rlogin"), (80, "HTTP"), (443, "HTTPS"),
+        (445, "SMB"), (3306, "MySQL"), (6379, "Redis"), (8080, "8080"),
+    ];
+    ui.label(egui::RichText::new("常见服务：").small());
+    ui.horizontal_wrapped(|ui| {
+        for (port, name) in BADGES {
+            let open = info.ports.contains(&port);
+            let (txt, color) = if open {
+                (format!("{}✓", name), egui::Color32::from_rgb(52, 211, 153))
+            } else {
+                (format!("{}✗", name), egui::Color32::GRAY)
+            };
+            ui.colored_label(color, egui::RichText::new(txt).small());
+        }
+    });
+    ui.separator();
+    if info.ports.is_empty() {
+        ui.label("无开放端口");
+    } else {
+        ui.label(format!("开放端口（{} 个）：", info.ports.len()));
+        for chunk in info.ports.chunks(4) {
+            let parts: Vec<String> = chunk.iter().map(|p| {
+                let svc = common_service(*p);
+                if svc.is_empty() { format!("{}", p) } else { format!("{} {}", p, svc) }
+            }).collect();
+            ui.label(egui::RichText::new(parts.join(" | ")).small().monospace());
+        }
+    }
+    if let Some(smb) = &info.smb {
+        ui.separator();
+        ui.label("SMB 探测：");
+        ui.label(egui::RichText::new(smb.to_string()).small().weak());
+    }
+}
+
+/// 常见端口 → 服务名（对齐 infra/host_scan.py common_service 常用项）。
+fn common_service(port: i64) -> &'static str {
+    match port {
+        20 => "FTP-DATA", 21 => "FTP", 22 => "SSH", 23 => "Telnet", 25 => "SMTP",
+        53 => "DNS", 80 => "HTTP", 110 => "POP3", 123 => "NTP", 135 => "RPC",
+        139 => "NetBIOS", 143 => "IMAP", 161 => "SNMP", 179 => "BGP", 389 => "LDAP",
+        443 => "HTTPS", 445 => "SMB", 512 => "rlogin", 513 => "rsh", 514 => "syslog",
+        631 => "IPP", 873 => "rsync", 993 => "IMAPS", 995 => "POP3S", 1080 => "SOCKS",
+        1433 => "MSSQL", 1521 => "Oracle", 1723 => "PPTP", 1883 => "MQTT", 2049 => "NFS",
+        3306 => "MySQL", 3389 => "RDP", 5432 => "PostgreSQL", 5900 => "VNC",
+        6379 => "Redis", 8080 => "HTTP-8080", 8443 => "HTTPS-8443", 27017 => "MongoDB",
+        _ => "",
+    }
+}
+
+/// 定时设置窗口（U14）：编辑每日流水线配置，保存走 Python。
+fn render_daily_window(ctx: &egui::Context, st: &mut DailyDialogState, want_save: &mut bool) {
+    if !st.open { return; }
+    egui::Window::new("定时任务设置")
+        .open(&mut st.open)
+        .resizable(true)
+        .default_size(egui::Vec2::new(560.0, 420.0))
+        .show(ctx, |ui| {
+            ui.label("每日流水线：采集接口数据 + 备份配置 + CRC 对比");
+            ui.separator();
+            egui::Grid::new("daily_cfg").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                ui.label("设备清单"); ui.text_edit_singleline(&mut st.cfg.devices); ui.end_row();
+                ui.label("归档根目录"); ui.text_edit_singleline(&mut st.cfg.archive_root); ui.end_row();
+                ui.label("并发数"); ui.add(egui::DragValue::new(&mut st.cfg.concurrency).clamp_range(1..=50)); ui.end_row();
+                ui.label("超时(秒)"); ui.add(egui::DragValue::new(&mut st.cfg.timeout).clamp_range(5..=300)); ui.end_row();
+                ui.label("每日时间"); ui.text_edit_singleline(&mut st.cfg.daily_time); ui.end_row();
+                ui.label("跳过采集"); ui.checkbox(&mut st.cfg.skip_collect, ""); ui.end_row();
+                ui.label("备份配置"); ui.checkbox(&mut st.cfg.backup_enabled, ""); ui.end_row();
+                ui.label("备份目录"); ui.text_edit_singleline(&mut st.cfg.backup_root); ui.end_row();
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("保存配置").clicked() { *want_save = true; }
+                if ui.button("重新打开以加载最新").clicked() { st.msg = "请关闭窗口后再次打开「定时设置」".into(); }
+                if !st.msg.is_empty() { ui.label(&st.msg); }
+            });
+        });
+}
+
+/// 定时总览窗口（U15）：列出所有定时任务，支持立即运行/删除/改时间。
+fn render_schedule_window(
+    ctx: &egui::Context,
+    st: &mut ScheduleDialogState,
+    op_out: &mut Option<(String, String, String, bool)>,
+) {
+    if !st.open { return; }
+    egui::Window::new("定时任务总览")
+        .open(&mut st.open)
+        .resizable(true)
+        .default_size(egui::Vec2::new(680.0, 440.0))
+        .show(ctx, |ui| {
+            if !st.running.is_empty() {
+                ui.colored_label(egui::Color32::YELLOW, &st.running);
+            }
+            if st.entries.is_empty() {
+                ui.label("暂无定时任务（在「定时设置」里配置）");
+            } else {
+                egui::Grid::new("sched_grid").num_columns(5).striped(true).show(ui, |ui| {
+                    ui.strong("任务"); ui.strong("时间"); ui.strong("状态"); ui.strong("下次"); ui.strong("操作");
+                    ui.end_row();
+                    for e in st.entries.iter() {
+                        ui.label(&e.title);
+                        ui.label(&e.at);
+                        ui.label(if e.enabled { "启用" } else { "停用" });
+                        ui.label(&e.next_run);
+                        ui.horizontal(|ui| {
+                            if ui.button("立即运行").clicked() {
+                                *op_out = Some(("run_now".into(), e.key.clone(), String::new(), false));
+                            }
+                            if ui.button("删除").clicked() {
+                                *op_out = Some(("remove".into(), e.key.clone(), String::new(), false));
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("重新打开以刷新").clicked() { st.msg = "请关闭窗口后再次打开「定时总览」".into(); }
+                if !st.msg.is_empty() { ui.label(&st.msg); }
+            });
+            ui.label(egui::RichText::new("状态详情（最近执行/下次时间）来自 Python 调度器").small().weak());
+        });
+}
+
+/// 凭证管理窗口（U16）：列表 + 新增/编辑/删除。密码只填不回显。
+fn render_credential_window(
+    ctx: &egui::Context,
+    st: &mut CredentialDialogState,
+    want_save: &mut bool,
+    want_del: &mut Option<String>,
+) {
+    if !st.open { return; }
+    egui::Window::new("凭证管理")
+        .open(&mut st.open)
+        .resizable(true)
+        .default_size(egui::Vec2::new(620.0, 440.0))
+        .show(ctx, |ui| {
+            ui.label(egui::RichText::new("凭证加密存储于本机（DPAPI），密码不回显、不落明文。").small());
+            ui.separator();
+            if st.items.is_empty() {
+                ui.label("暂无凭证");
+            } else {
+                egui::Grid::new("cred_grid").num_columns(4).striped(true).show(ui, |ui| {
+                    ui.strong("名称"); ui.strong("用户名"); ui.strong("类型"); ui.strong("操作");
+                    ui.end_row();
+                    let mut to_del: Option<String> = None;
+                    let mut to_edit: Option<CredItem> = None;
+                    for c in st.items.iter() {
+                        ui.label(&c.name);
+                        ui.label(&c.username);
+                        ui.label(&c.auth_type);
+                        ui.horizontal(|ui| {
+                            if ui.button("编辑").clicked() { to_edit = Some(c.clone()); }
+                            if ui.button("删除").clicked() { to_del = Some(c.name.clone()); }
+                        });
+                        ui.end_row();
+                    }
+                    if let Some(n) = to_del { *want_del = Some(n); }
+                    if let Some(c) = to_edit {
+                        st.edit_name = c.name;
+                        st.edit_user = c.username;
+                        st.edit_enable = c.enable;
+                        st.edit_secret.clear();
+                    }
+                });
+            }
+            ui.separator();
+            egui::Grid::new("cred_edit").num_columns(2).show(ui, |ui| {
+                ui.label("名称"); ui.text_edit_singleline(&mut st.edit_name); ui.end_row();
+                ui.label("用户名"); ui.text_edit_singleline(&mut st.edit_user); ui.end_row();
+                ui.label("密码"); ui.add(egui::TextEdit::singleline(&mut st.edit_secret).password(true)); ui.end_row();
+                ui.label("启用串"); ui.text_edit_singleline(&mut st.edit_enable); ui.end_row();
+            });
+            ui.horizontal(|ui| {
+                if ui.button("保存").clicked() { *want_save = true; }
+                if ui.button("清空").clicked() {
+                    st.edit_name.clear(); st.edit_user.clear();
+                    st.edit_secret.clear(); st.edit_enable.clear();
+                }
+                if !st.msg.is_empty() { ui.label(&st.msg); }
+            });
+        });
+}
+
+/// 结果表面板（U6/U17）：筛选框 + 排序表头 + 导出 + 历史入口。
+fn render_result_panel(
+    ui: &mut egui::Ui,
+    cols: &[String],
+    rows: &[Vec<String>],
+    sort_col: Option<usize>,
+    sort_asc: bool,
+    filter: &mut String,
+    exp_path: &mut String,
+    exp_msg: &str,
+    want_sort: &mut Option<usize>,
+    want_export: &mut bool,
+    want_history: &mut bool,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("筛选：");
+        ui.add(egui::TextEdit::singleline(filter).desired_width(180.0).hint_text("关键字"));
+        ui.separator();
+        if crate::icons::icon_button(ui, crate::icons::Icon::Download, "导出 CSV") { *want_export = true; }
+        ui.add(egui::TextEdit::singleline(exp_path).desired_width(200.0).hint_text("导出路径.csv"));
+        ui.separator();
+        if crate::icons::icon_button(ui, crate::icons::Icon::Folder, "历史结果") { *want_history = true; }
+    });
+    if !exp_msg.is_empty() {
+        ui.label(egui::RichText::new(exp_msg).small().weak());
+    }
+    ui.separator();
+
+    if rows.is_empty() {
+        ui.label(if filter.is_empty() { "暂无结果" } else { "无匹配结果" });
+        return;
+    }
+    egui::Grid::new("result_grid").striped(true).num_columns(cols.len().max(1)).show(ui, |ui| {
+        for (i, c) in cols.iter().enumerate() {
+            let marker = if sort_col == Some(i) { if sort_asc { " ▲" } else { " ▼" } } else { "" };
+            if ui.button(format!("{}{}", c, marker)).clicked() {
+                *want_sort = Some(i);
+            }
+        }
+        ui.end_row();
+        for row in rows {
+            for col in 0..cols.len().max(1) {
+                let text = row.get(col).cloned().unwrap_or_default();
+                if text.contains("失败") || text.contains("超时") || text.contains("FAIL") {
+                    ui.colored_label(egui::Color32::RED, text);
+                } else if text.contains("成功") || text == "OK" {
+                    ui.colored_label(egui::Color32::from_rgb(52, 211, 153), text);
+                } else {
+                    ui.label(text);
+                }
+            }
+            ui.end_row();
+        }
+    });
+}
+
+/// 历史结果窗口（U17）：列出历史批次，点击加载覆盖当前结果表。
+fn render_history_window(
+    ctx: &egui::Context,
+    st: &mut HistoryDialogState,
+    load_out: &mut Option<String>,
+) {
+    if !st.open { return; }
+    egui::Window::new("历史结果")
+        .open(&mut st.open)
+        .resizable(true)
+        .default_size(egui::Vec2::new(560.0, 420.0))
+        .show(ctx, |ui| {
+            if st.items.is_empty() {
+                ui.label("暂无历史结果");
+            } else {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for it in st.items.iter() {
+                        let stats = it.stats.as_object();
+                        let total = stats.and_then(|o| o.get("total")).and_then(|v| v.as_i64()).unwrap_or(0);
+                        let ok = stats.and_then(|o| o.get("success")).and_then(|v| v.as_i64()).unwrap_or(0);
+                        let fail = stats.and_then(|o| o.get("fail")).and_then(|v| v.as_i64()).unwrap_or(0);
+                        ui.horizontal(|ui| {
+                            if ui.button("加载").clicked() { *load_out = Some(it.dir.clone()); }
+                            ui.strong(&it.started_at);
+                            ui.label(format!("[{}] 总{} 成功{} 失败{}", it.status, total, ok, fail));
+                        });
+                    }
+                });
+            }
+            if !st.msg.is_empty() {
+                ui.separator();
+                ui.colored_label(egui::Color32::RED, &st.msg);
+            }
+        });
+}

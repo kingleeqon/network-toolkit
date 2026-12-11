@@ -8,6 +8,7 @@
     python main.py --cli <tool_id> key=value ...   # 无界面运行指定工具
 """
 import argparse
+import json
 import logging
 from logging.handlers import TimedRotatingFileHandler
 import os
@@ -102,10 +103,15 @@ def _setup_logging(cli_mode=False):
         "cli" if cli_mode else "gui")
 
 
-def list_tools():
+def list_tools(as_json=False):
     from core.registry import Registry
     reg = Registry(BASE_DIR / "tools")
     reg.discover()
+    if as_json:
+        # 桥接清单：供 Rust UI 生成工具树与表单；日志走 stderr，不污染 stdout
+        from core.bridge import export_manifest
+        print(json.dumps(export_manifest(reg, APP_VERSION), ensure_ascii=False))
+        return 0 if reg.tools else 1
     print("已注册工具：%d" % len(reg.tools))
     for t in reg.tools:
         print("  - [%s] %s (v%s) id=%s" % (t.category, t.name, t.version, t.id))
@@ -298,6 +304,97 @@ def run_cli(tool_id, params):
     return CLI_FAILED
 
 
+def run_bridge(tool_id, params):
+    """跨进程桥接：以 JSON 消息流驱动工具，供 Rust UI 作为子进程调用。
+
+    stdout 只输出协议行（业务消息 + 末尾控制消息）；所有日志走 stderr。
+    stdin 可写 {"cmd":"cancel"} 请求中止。退出码与 --cli 完全一致。
+    """
+    from core.registry import Registry
+    from core.task_engine import TaskEngine
+    from core.bridge import BridgeRunner
+
+    _setup_logging(cli_mode=True)  # 桥接子进程不挂共享文件日志，日志仅 stderr
+    reg = Registry(BASE_DIR / "tools")
+    reg.discover()
+    tool = reg.get(tool_id)
+    if tool is None:
+        # 用控制消息回报错误，仍保持协议可解析
+        err = {"type": "__control__", "payload": {
+            "event": "error", "msg": "未找到工具：%s" % tool_id}}
+        print(json.dumps(err, ensure_ascii=False), flush=True)
+        return CLI_FAILED
+
+    engine = TaskEngine(output_base=str(BASE_DIR / "output"),
+                        app_version=APP_VERSION, operator="bridge")
+    engine.start(tool, params)
+    runner = BridgeRunner(engine, out=sys.stdout, cancel_fd=sys.stdin)
+    return runner.run()
+
+
+_MANAGE_ACTIONS = {
+    "daily_config_get", "daily_config_set",
+    "schedule_list", "schedule_set", "schedule_remove", "schedule_run_now",
+    "credential_list", "credential_set", "credential_delete",
+    "history_list", "history_load", "export_result", "param_options",
+}
+
+
+def run_bridge_action(action, params):
+    """一次性桥接命令（供 Rust UI 主动请求，如点击存活格触发深度扫描）。
+
+    与 --bridge 长任务不同：这里没有 TaskEngine/消息队列，跑完直接输出
+    一条 hostscan 消息 + 一条 control 终态，进程退出。
+    stdout 仍只走协议行，日志到 stderr。
+    """
+    from core.bridge import encode_line
+    from core.exit_codes import CLI_OK, CLI_FAILED
+
+    _setup_logging(cli_mode=True)
+
+    # 管理类 action（定时/凭证等）：交给 bridge_actions，输出统一 action_result。
+    from core import bridge_actions
+    if action in _MANAGE_ACTIONS:
+        result = bridge_actions.dispatch(action, params)
+        print(encode_line({"type": "__action_result__", "payload": {
+            "action": action, "ok": result.get("ok", False),
+            "data": result.get("data", {}), "error": result.get("error", "")}}), flush=True)
+        print(encode_line({"type": "__control__", "payload": {
+            "event": "finished", "state": "SUCCEEDED" if result.get("ok") else "FAILED",
+            "exit_code": CLI_OK if result.get("ok") else CLI_FAILED,
+            "task_id": "", "output_dir": "", "stats": {}}}), flush=True)
+        return CLI_OK if result.get("ok") else CLI_FAILED
+
+    if action == "deep_scan":
+        ip = str(params.get("ip", ""))
+        if not ip:
+            out = {"type": "hostscan", "payload": {
+                "action": "deep", "ip": ip, "info": {"error": "缺少 ip"}}}
+            print(encode_line(out), flush=True)
+            return CLI_FAILED
+        try:
+            from infra import host_scan as hs
+            info = hs.deep_scan(
+                ip,
+                ttl=int(params.get("ttl", 255) or 255),
+                do_smb=bool(params.get("smb", False)),
+                do_ports=bool(params.get("do_ports", True)),
+            )
+        except Exception as exc:
+            info = {"ip": ip, "error": "深度扫描失败：%s" % exc}
+        print(encode_line({"type": "hostscan", "payload": {
+            "action": "deep", "ip": ip, "info": info}}), flush=True)
+        print(encode_line({"type": "__control__", "payload": {
+            "event": "finished", "state": "SUCCEEDED", "exit_code": CLI_OK,
+            "task_id": "", "output_dir": "", "stats": {}}}), flush=True)
+        return CLI_OK
+
+    # 未知 action
+    print(encode_line({"type": "__control__", "payload": {
+        "event": "error", "msg": "未知 bridge-action：%s" % action}}), flush=True)
+    return CLI_FAILED
+
+
 def _parse_cli_params(args):
     """把 --cli 后的 key=value 参数解析为 dict，并对常见类型做转换。"""
     params = {}
@@ -321,20 +418,31 @@ def main():
     parser.add_argument("--list-tools", action="store_true", help="列出工具后退出")
     parser.add_argument("--selftest", action="store_true", help="无界面冒烟测试")
     parser.add_argument("--cli", metavar="TOOL_ID", help="无界面运行指定工具")
-    parser.add_argument("cli_args", nargs="*", help="--cli 参数，格式 key=value")
+    parser.add_argument("--bridge", metavar="TOOL_ID", help="桥接模式：stdout 输出 JSON 消息流（供 Rust UI）")
+    parser.add_argument("--list-tools-json", action="store_true", help="以 JSON 输出工具清单（供 Rust UI）")
+    parser.add_argument("--bridge-action", metavar="ACTION", help="一次性桥接命令（供 Rust UI）：deep_scan")
+    parser.add_argument("cli_args", nargs="*", help="--cli / --bridge / --bridge-action 参数，格式 key=value")
     args = parser.parse_args()
 
     # 统一在入口配日志：GUI 路径原先没有文件 handler，双击启动时日志全丢；
     # --cli 子进程走 cli_mode，不再和主程序抢 logs/app.log（跨天轮转冲突）
-    _setup_logging(cli_mode=bool(args.cli))
+    _setup_logging(cli_mode=bool(args.cli or args.bridge or args.list_tools_json or args.bridge_action))
 
     if args.list_tools:
         return list_tools()
+    if args.list_tools_json:
+        return list_tools(as_json=True)
     if args.selftest:
         return selftest()
     if args.cli:
         params = _parse_cli_params(args.cli_args)
         return run_cli(args.cli, params)
+    if args.bridge:
+        params = _parse_cli_params(args.cli_args)
+        return run_bridge(args.bridge, params)
+    if args.bridge_action:
+        params = _parse_cli_params(args.cli_args)
+        return run_bridge_action(args.bridge_action, params)
 
     return _launch_gui()
 
