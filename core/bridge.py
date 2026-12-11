@@ -29,7 +29,11 @@ class _SafeEncoder(json.JSONEncoder):
 
 
 def encode_line(msg: Dict[str, Any]) -> str:
-    return json.dumps(msg, ensure_ascii=False, cls=_SafeEncoder)
+    # ensure_ascii=True：协议线永远纯 ASCII（中文转 \uXXXX）。
+    # Windows 上 Python stdout 默认 GBK，非转义中文会被编成 GBK 字节，
+    # Rust 按 UTF-8 读就成了乱码/方块（真机踩过）。转义后任何编码都安全，
+    # serde_json 解析时自动还原 Unicode。
+    return json.dumps(msg, ensure_ascii=True, cls=_SafeEncoder)
 
 
 def prepare_for_bridge(msg: Dict[str, Any]) -> Dict[str, Any]:

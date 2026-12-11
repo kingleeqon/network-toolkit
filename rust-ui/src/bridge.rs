@@ -23,6 +23,7 @@ pub fn load_manifest(python_path: &str, app_dir: &str) -> Result<Manifest, Strin
     #[cfg(not(windows))]
     let mut cmd = Command::new(python_path);
 
+    cmd.env("PYTHONIOENCODING", "utf-8"); // Windows 默认 GBK 会毁掉协议 UTF-8
     let output = cmd
         .arg("-u")
         .arg(std::path::Path::new(app_dir).join("main.py"))
@@ -125,6 +126,7 @@ pub fn run_action(
     for (k, v) in params {
         cmd.arg(format!("{}={}", k, v));
     }
+    cmd.env("PYTHONIOENCODING", "utf-8");
     cmd.current_dir(app_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -162,6 +164,7 @@ impl BridgeSession {
         for (k, v) in params {
             cmd.arg(format!("{}={}", k, v));
         }
+        cmd.env("PYTHONIOENCODING", "utf-8");
         cmd.current_dir(app_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

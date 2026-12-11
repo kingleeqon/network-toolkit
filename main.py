@@ -103,6 +103,21 @@ def _setup_logging(cli_mode=False):
         "cli" if cli_mode else "gui")
 
 
+def _force_utf8_stdout():
+    """stdout 强制 UTF-8（桥接协议线安全）。
+
+    Windows 上管道 stdout 默认 locale 编码（GBK），JSON 里的中文会被编成
+    GBK 字节，Rust 按 UTF-8 读出来全是方块/怪字。协议行本身已 ensure_ascii
+    转义（encode_line），这里是第二道保险，防其他 print 漏网点。
+    """
+    try:
+        reconfigure = getattr(sys.stdout, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+
 def list_tools(as_json=False):
     from core.registry import Registry
     reg = Registry(BASE_DIR / "tools")
@@ -110,7 +125,8 @@ def list_tools(as_json=False):
     if as_json:
         # 桥接清单：供 Rust UI 生成工具树与表单；日志走 stderr，不污染 stdout
         from core.bridge import export_manifest
-        print(json.dumps(export_manifest(reg, APP_VERSION), ensure_ascii=False))
+        _force_utf8_stdout()
+        print(json.dumps(export_manifest(reg, APP_VERSION), ensure_ascii=True))
         return 0 if reg.tools else 1
     print("已注册工具：%d" % len(reg.tools))
     for t in reg.tools:
@@ -314,6 +330,7 @@ def run_bridge(tool_id, params):
     from core.task_engine import TaskEngine
     from core.bridge import BridgeRunner
 
+    _force_utf8_stdout()  # 协议线编码安全（Windows 默认 GBK 会毁掉 UTF-8）
     _setup_logging(cli_mode=True)  # 桥接子进程不挂共享文件日志，日志仅 stderr
     reg = Registry(BASE_DIR / "tools")
     reg.discover()
@@ -322,7 +339,7 @@ def run_bridge(tool_id, params):
         # 用控制消息回报错误，仍保持协议可解析
         err = {"type": "__control__", "payload": {
             "event": "error", "msg": "未找到工具：%s" % tool_id}}
-        print(json.dumps(err, ensure_ascii=False), flush=True)
+        print(json.dumps(err, ensure_ascii=True), flush=True)
         return CLI_FAILED
 
     engine = TaskEngine(output_base=str(BASE_DIR / "output"),
@@ -350,6 +367,7 @@ def run_bridge_action(action, params):
     from core.bridge import encode_line
     from core.exit_codes import CLI_OK, CLI_FAILED
 
+    _force_utf8_stdout()
     _setup_logging(cli_mode=True)
 
     # 管理类 action（定时/凭证等）：交给 bridge_actions，输出统一 action_result。
