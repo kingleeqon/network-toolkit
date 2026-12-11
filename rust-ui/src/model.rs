@@ -70,6 +70,10 @@ pub struct ParamSpec {
     pub default: Value,
     #[serde(default)]
     pub options: Vec<Value>,
+    /// 参数带 options_provider（如 crc_trend 日期/设备下拉），
+    /// UI 需调 param_options action 拉取动态选项。
+    #[serde(default)]
+    pub dynamic_options: bool,
     #[serde(default)]
     pub ext: String,
     #[serde(default)]
@@ -173,6 +177,114 @@ pub struct ResultInfo {
     #[serde(default)] pub row: Vec<Value>,
 }
 
+// ---------- 图表结构化数据（B4：Python bridge 从 Figure/raw 提取）----------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ChartData {
+    #[serde(default)] pub kind: String,          // "bar" | "line"
+    #[serde(default)] pub title: String,
+    #[serde(default)] pub key: String,
+    #[serde(default)] pub horizontal: bool,
+    #[serde(default)] pub value_label: String,
+    #[serde(default)] pub labels: Vec<String>,
+    #[serde(default)] pub values: Vec<f64>,
+    #[serde(default)] pub notes: Vec<String>,
+    #[serde(default)] pub secondary: Vec<f64>,  // 每日 diff + 累计 的第二条线
+    #[serde(default)] pub secondary_label: String,
+    #[serde(default)] pub series: Vec<ChartSeries>,
+    #[serde(default)] pub x_label: String,
+    #[serde(default)] pub y_label: String,
+    #[serde(default)] pub no_reply: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ChartSeries {
+    #[serde(default)] pub label: String,
+    #[serde(default)] pub points: Vec<Vec<f64>>, // [[x, y], ...]
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ChartPayload {
+    #[serde(default)] pub title: String,
+    #[serde(default)] pub key: String,
+    #[serde(default)] pub chartdata: Option<ChartData>,
+    #[serde(default)] pub chartdata_unavailable: bool,
+}
+
+// ---------- hostscan 消息（U13：网段扫描可视化）----------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HostScanPayload {
+    #[serde(default)] pub action: String,   // targets | cell | summary | deep
+    #[serde(default)] pub ips: Vec<String>,
+    #[serde(default)] pub ip: String,
+    /// cell 消息里是 bool（是否存活），summary 消息里是 i64（存活数）。
+    #[serde(default)] pub alive: serde_json::Value,
+    #[serde(default)] pub rtt: Option<f64>,
+    #[serde(default)] pub ttl: Option<i64>,
+    #[serde(default)] pub name: String,
+    #[serde(default)] pub total: i64,
+    #[serde(default)] pub dead: i64,
+    #[serde(default)] pub info: Option<DeepInfo>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeepInfo {
+    #[serde(default)] pub ip: String,
+    #[serde(default)] pub os: String,
+    #[serde(default)] pub ttl: Option<i64>,
+    #[serde(default)] pub hostname: String,
+    #[serde(default)] pub vendor: String,
+    #[serde(default)] pub sysdescr: String,
+    #[serde(default)] pub ports: Vec<i64>,
+    #[serde(default)] pub error: String,
+    #[serde(default)] pub smb: Option<serde_json::Value>,
+}
+
+// ---------- 定时 / 凭证管理（U14/U15/U16）----------
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct DailyConfig {
+    #[serde(default)] pub devices: String,
+    #[serde(default)] pub archive_root: String,
+    #[serde(default)] pub concurrency: i64,
+    #[serde(default)] pub timeout: i64,
+    #[serde(default)] pub skip_collect: bool,
+    #[serde(default)] pub backup_enabled: bool,
+    #[serde(default)] pub backup_root: String,
+    #[serde(default)] pub daily_time: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ScheduleEntry {
+    #[serde(default)] pub key: String,
+    #[serde(default)] pub title: String,
+    #[serde(default)] pub at: String,
+    #[serde(default)] pub enabled: bool,
+    #[serde(default)] pub status: String,
+    #[serde(default)] pub next_run: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct ScheduleData {
+    #[serde(default)] pub entries: Vec<ScheduleEntry>,
+    #[serde(default)] pub running: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CredItem {
+    #[serde(default)] pub name: String,
+    #[serde(default)] pub username: String,
+    #[serde(default)] pub enable: String,
+    #[serde(default)] pub auth_type: String,
+    #[serde(default)] pub has_secret: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct CredentialData {
+    #[serde(default)] pub items: Vec<CredItem>,
+}
+
 impl RawMessage {
     pub fn is_control(&self) -> bool { self.msg_type == CONTROL }
     pub fn as_control(&self) -> Option<ControlInfo> {
@@ -189,6 +301,14 @@ impl RawMessage {
     }
     pub fn as_result(&self) -> Option<ResultInfo> {
         if self.msg_type != "result" { return None; }
+        serde_json::from_value(self.payload.clone()).ok()
+    }
+    pub fn as_chart(&self) -> Option<ChartPayload> {
+        if self.msg_type != "chart" { return None; }
+        serde_json::from_value(self.payload.clone()).ok()
+    }
+    pub fn as_hostscan(&self) -> Option<HostScanPayload> {
+        if self.msg_type != "hostscan" { return None; }
         serde_json::from_value(self.payload.clone()).ok()
     }
     /// 结果行转字符串（数字/布尔/字符串统一展示）。
@@ -239,6 +359,20 @@ mod tests {
         assert_eq!(t.params[0].default_str(), "20");
         assert_eq!(t.params[0].min, Some(1.0));
         assert_eq!(t.params[1].options_str(), vec!["a", "b"]);
+        // dynamic_options 缺省 false（旧 manifest 兼容）
+        assert!(!t.params[0].dynamic_options);
+        assert!(!t.params[1].dynamic_options);
+        // 带 dynamic_options 标记的参数（U5：UI 需调 param_options 拉取）
+        let m2 = serde_json::from_str::<Manifest>(
+            r#"{"app_version":"1","tool_api_version":"1.0","tools":[{
+                "id":"crc_trend","name":"CRC","version":"1","category":"c",
+                "params":[{"key":"date","label":"日期","type":"choice","default":"",
+                           "options":[],"dynamic_options":true}],
+                "result_columns":[],"output_tabs":[]}],"category_order":["c"],"load_errors":[]}"#)
+            .unwrap();
+        let t2 = &m2.tools[0];
+        assert!(t2.params[0].dynamic_options);
+        assert!(t2.params[0].options_str().is_empty());
         assert!(t.params[1].enabled_when.is_some());
         assert_eq!(t.params[1].span, 2);
         assert_eq!(t.output_tabs, vec!["result", "log", "summary"]);
@@ -278,5 +412,53 @@ mod tests {
     fn bad_lines_are_errors() {
         assert!(parse_line("").is_err());
         assert!(parse_line("not json").is_err());
+    }
+
+    #[test]
+    fn parse_hostscan_messages() {
+        let targets = parse_line(r#"{"type":"hostscan","payload":{"action":"targets","ips":["10.0.0.1","10.0.0.2"]}}"#).unwrap();
+        let h = targets.as_hostscan().unwrap();
+        assert_eq!(h.action, "targets");
+        assert_eq!(h.ips.len(), 2);
+
+        let cell = parse_line(r#"{"type":"hostscan","payload":{"action":"cell","ip":"10.0.0.1","alive":true,"rtt":12.3,"ttl":64,"name":"SW-01"}}"#).unwrap();
+        let h = cell.as_hostscan().unwrap();
+        assert_eq!(h.action, "cell");
+        assert_eq!(h.alive.as_bool(), Some(true));
+
+        let summary = parse_line(r#"{"type":"hostscan","payload":{"action":"summary","alive":5,"dead":3,"total":8}}"#).unwrap();
+        let h = summary.as_hostscan().unwrap();
+        assert_eq!(h.alive.as_i64(), Some(5));
+        assert_eq!(h.total, 8);
+
+        let deep = parse_line(r#"{"type":"hostscan","payload":{"action":"deep","ip":"10.0.0.1","info":{"ip":"10.0.0.1","os":"Linux","ports":[22,80],"hostname":"sw1","vendor":""}}}"#).unwrap();
+        let h = deep.as_hostscan().unwrap();
+        let info = h.info.unwrap();
+        assert_eq!(info.os, "Linux");
+        assert_eq!(info.ports, vec![22, 80]);
+    }
+
+    #[test]
+    fn parse_chartdata_bar_and_line() {
+        // bridge 输出：chart 消息 payload 含 title/key/chartdata（无 Figure）
+        let bar = parse_line(r#"{"type":"chart","payload":{"title":"全局排行","key":"",
+            "chartdata":{"kind":"bar","title":"全局排行","horizontal":true,
+            "value_label":"CRC差值","labels":["GE0/1","GE0/2"],"values":[6576999,3409],
+            "notes":["SW-01","SW-02"]}}}"#).unwrap();
+        let cd = bar.as_chart().unwrap().chartdata.unwrap();
+        assert_eq!(cd.kind, "bar");
+        assert!(cd.horizontal);
+        assert_eq!(cd.labels, vec!["GE0/1", "GE0/2"]);
+        assert_eq!(cd.values[0], 6576999.0);
+
+        let line = parse_line(r#"{"type":"chart","payload":{"title":"延迟走势","key":"ping_latency",
+            "chartdata":{"kind":"line","title":"延迟走势","key":"ping_latency",
+            "series":[{"label":"10.0.0.1","points":[[1.0,12.3],[2.0,15.1]]}],
+            "no_reply":["10.0.0.3"],"x_label":"序号","y_label":"RTT(ms)"}}}"#).unwrap();
+        let cd2 = line.as_chart().unwrap().chartdata.unwrap();
+        assert_eq!(cd2.kind, "line");
+        assert_eq!(cd2.key, "ping_latency");
+        assert_eq!(cd2.series[0].points.len(), 2);
+        assert_eq!(cd2.no_reply, vec!["10.0.0.3"]);
     }
 }

@@ -2,6 +2,8 @@
 //! （核心逻辑在 lib crate，单元测试跨平台可跑）。
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod icons;
 
 fn main() {
     #[cfg(windows)]

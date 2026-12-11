@@ -16,6 +16,7 @@ Rust 只重写界面（`ui/` 层），Python 逻辑层（`core/` `infra/` `tools
 
 - `src/lib.rs` — 跨平台核心层：`model`（manifest + 消息协议解析）、`bridge`（子进程驱动）。
 - `src/app.rs` — Windows GUI（egui），仅 Windows 目标编译。
+- `src/icons.rs` — 运行时矢量图标（U18，对齐 ui/icons.py 的 24x24 设计稿，Painter 直绘）。
 - 工具表不写死：启动即调用 `python main.py --list-tools-json` 读取，保住「丢 .py 即接入」。
 
 ## 版本锁定（Win7 兼容的关键）
@@ -92,10 +93,21 @@ cargo +1.77.2 check --target x86_64-pc-windows-gnu
 
 ## 当前覆盖范围（对应 docs/FEATURE_INVENTORY.md）
 
-本骨架已完成：工具树、Schema 表单、消息分发、结果表、日志、进度+取消、KPI、标签页、主题切换、wip 提示、CJK 字体、DPI（egui 原生）。
-端到端已验证 `demo_scan` 全流程。
+**61 项功能点全部完成。** 已覆盖：工具树、Schema 表单（含动态选项 U5）、消息分发、
+结果表（排序/筛选/导出/失败行语义色）、日志、进度+取消、KPI、标签页、主题切换、
+wip 提示、CJK 字体、DPI、图表网格卡片 + 实时 Ping 图（egui_plot）、网段扫描 256 格
+可视化 + 点击深度扫描 + SMB 开关、定时设置/总览/凭证管理/历史结果窗口、
+运行时矢量图标（21 种，Painter 直绘，随主题换色）。
 
-待接入（后续步骤）：图表数据化（B4 / U11）、hostscan 可视化（U13）、实时 Ping 图（U12）、
-定时设置/总览窗口（U14/U15）、凭证管理窗口（U16）、历史结果秒开（U17）、结果表排序筛选导出（U6）。
+端到端已验证：`demo_scan` 全流程（bridge 消息流 + 终态）、`deep_scan`、全部管理类
+action（daily_config / schedule / credential / history / export / param_options）。
 
 > 原则：13 个工具**一个都不裁剪**；wip 工具保留「开发中」提示行为。
+
+## 动态选项（U5）说明
+
+带 `options_provider` 的参数（如 crc_trend 的分析日期/设备下拉）无法序列化进 manifest，
+Python 侧在 manifest 里标记 `dynamic_options: true`；Rust UI 选中工具时后台调
+`--bridge-action param_options` 拉取，下拉显示 label、提交 value（对齐 form_builder
+的 `_choice_map` 语义）。历史缓存预热未完成时显示占位符，点 `⟳` 重拉
+（对应原 `refresh_dynamic_options`）。

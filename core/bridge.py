@@ -32,6 +32,28 @@ def encode_line(msg: Dict[str, Any]) -> str:
     return json.dumps(msg, ensure_ascii=False, cls=_SafeEncoder)
 
 
+def prepare_for_bridge(msg: Dict[str, Any]) -> Dict[str, Any]:
+    """写出前把 chart 消息里的 Figure/render（不可跨进程）替换为结构化 chartdata。
+
+    原工具与原 tkinter UI 完全不动：Figure 仍照常生成；只有 bridge 输出流改成数据。
+    其它消息类型原样返回。
+    """
+    if not isinstance(msg, dict) or msg.get("type") != "chart":
+        return msg
+    from core.chart_data import to_chartdata
+    payload = msg.get("payload") or {}
+    data = to_chartdata(payload)
+    clean = {
+        "title": payload.get("title", ""),
+        "key": payload.get("key", ""),
+    }
+    if data is not None:
+        clean["chartdata"] = data
+    else:
+        clean["chartdata_unavailable"] = True  # 提示 Rust 端该图无法数据化
+    return {"type": "chart", "payload": clean}
+
+
 class BridgeRunner:
     """消费 TaskEngine 的消息队列，逐行写到 out；可选监听 stdin 的 cancel 指令。"""
 
@@ -43,7 +65,7 @@ class BridgeRunner:
 
     def _emit_line(self, msg: Dict[str, Any]) -> None:
         try:
-            self.out.write(encode_line(msg) + "\n")
+            self.out.write(encode_line(prepare_for_bridge(msg)) + "\n")
             self.out.flush()
         except Exception:
             logger.exception("桥接写出消息失败")
@@ -115,12 +137,14 @@ def export_manifest(reg, app_version: str) -> Dict[str, Any]:
     for t in reg.tools:
         params = []
         for p in (getattr(t, "params", None) or []):
-            # options_provider 是 callable，不可序列化；用静态 options 兜底
+            # options_provider 是 callable，不可序列化；用静态 options 兜底。
+            # dynamic_options 标记告诉 Rust UI：切换到本工具时调 param_options 拉取。
             params.append({
                 "key": p.key, "label": p.label, "type": p.type,
                 "required": bool(p.required),
                 "default": p.default,
                 "options": p.options or [],
+                "dynamic_options": callable(getattr(p, "options_provider", None)),
                 "ext": p.ext or "",
                 "min": p.min, "max": p.max,
                 "placeholder": p.placeholder or "",

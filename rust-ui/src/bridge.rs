@@ -50,6 +50,94 @@ pub enum BridgeEvent {
     IoError(String),
 }
 
+/// 公共：起一个线程逐行读 child stdout 解析消息，结束后 wait 回收，推到 channel。
+fn spawn_stdout_reader(
+    mut child: Child,
+    stdout: std::process::ChildStdout,
+    tx: Sender<BridgeEvent>,
+) {
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => match parse_line(&line) {
+                    Ok(msg) => { let _ = tx.send(BridgeEvent::Message(msg)); }
+                    Err(_) if line.trim().is_empty() => {}
+                    Err(e) => { let _ = tx.send(BridgeEvent::BadLine(format!("{} | {}", e, line.trim()))); }
+                },
+                Err(e) => { let _ = tx.send(BridgeEvent::IoError(e.to_string())); break; }
+            }
+        }
+        let code = child.wait().map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
+        let _ = tx.send(BridgeEvent::Exited(code));
+    });
+}
+
+/// 同步调用管理类桥接命令，返回 __action_result__ 的 data（JSON 字符串）。
+/// 用于定时/凭证等快速命令：UI 需要立即拿到结果，不适合异步流。
+pub fn call_action(
+    python_path: &str,
+    app_dir: &str,
+    action: &str,
+    params: &[(String, String)],
+) -> Result<serde_json::Value, String> {
+    let rx = run_action(python_path, app_dir, action, params)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut result: Option<serde_json::Value> = None;
+    while std::time::Instant::now() < deadline {
+        match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(BridgeEvent::Message(m)) => {
+                if m.msg_type == "__action_result__" {
+                    let payload = m.payload;
+                    let ok = payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if !ok {
+                        let err = payload.get("error").and_then(|v| v.as_str()).unwrap_or("未知错误");
+                        return Err(err.to_string());
+                    }
+                    result = Some(payload.get("data").cloned().unwrap_or(serde_json::Value::Null));
+                }
+            }
+            Ok(BridgeEvent::Exited(_)) => break,
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    result.ok_or_else(|| "未收到 action_result".to_string())
+}
+
+/// 一次性桥接命令（如 deep_scan）：`python main.py --bridge-action <action> k=v ...`
+/// 返回 receiver，调用方在 UI 帧里非阻塞 drain，直到收到 Exited。
+pub fn run_action(
+    python_path: &str,
+    app_dir: &str,
+    action: &str,
+    params: &[(String, String)],
+) -> Result<Receiver<BridgeEvent>, String> {
+    let mut cmd = Command::new(python_path);
+    cmd.arg("-u")
+        .arg(std::path::Path::new(app_dir).join("main.py"))
+        .arg("--bridge-action")
+        .arg(action);
+    for (k, v) in params {
+        cmd.arg(format!("{}={}", k, v));
+    }
+    cmd.current_dir(app_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd.spawn().map_err(|e| format!("无法启动桥接命令: {}", e))?;
+    let stdout = child.stdout.take().ok_or("桥接命令无 stdout")?;
+    let (tx, rx): (Sender<BridgeEvent>, Receiver<BridgeEvent>) = mpsc::channel();
+    spawn_stdout_reader(child, stdout, tx);
+    Ok(rx)
+}
+
 /// 运行中的一个 bridge 会话句柄。
 pub struct BridgeSession {
     stdin: Option<ChildStdin>,
@@ -87,27 +175,7 @@ impl BridgeSession {
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or("bridge 子进程无 stdout")?;
         let (tx, rx): (Sender<BridgeEvent>, Receiver<BridgeEvent>) = mpsc::channel();
-
-        // 读取线程：逐行解析 + 结束后 wait 回收
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) => break, // EOF
-                    Ok(_) => match parse_line(&line) {
-                        Ok(msg) => { let _ = tx.send(BridgeEvent::Message(msg)); }
-                        Err(_) if line.trim().is_empty() => {} // 空行忽略
-                        Err(e) => { let _ = tx.send(BridgeEvent::BadLine(format!("{} | {}", e, line.trim()))); }
-                    },
-                    Err(e) => { let _ = tx.send(BridgeEvent::IoError(e.to_string())); break; }
-                }
-            }
-            let code = child.wait().map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
-            let _ = tx.send(BridgeEvent::Exited(code));
-        });
-
+        spawn_stdout_reader(child, stdout, tx);
         Ok(Self { stdin, rx })
     }
 
