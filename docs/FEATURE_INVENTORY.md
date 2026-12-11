@@ -103,12 +103,12 @@
 
 | # | 契约 | 状态 |
 |---|---|---|
-| B1 | `--bridge <tool_id>` 入口：复用 run_cli 的参数解析 + TaskEngine | [ ] |
-| B2 | emit → stdout 逐行 JSON（Message 序列化） | [ ] |
-| B3 | stdin：Rust 下发 cancel / 参数 | [ ] |
+| B1 | `--bridge <tool_id>` 入口：复用 run_cli 的参数解析 + TaskEngine | [x] |
+| B2 | emit → stdout 逐行 JSON（Message 序列化） | [x] |
+| B3 | stdin：Rust 下发 cancel / 参数 | [x] |
 | B4 | chart 消息数据化（Figure → 结构化数据，解决跨进程不可传对象） | [ ] |
-| B5 | hostscan 消息透传（纯数据，本就可序列化） | [ ] |
-| B6 | `--list-tools --json` 导出 manifest（工具 + ParamSpec + output_tabs） | [ ] |
+| B5 | hostscan 消息透传（纯数据，本就可序列化） | [x] |
+| B6 | `--list-tools --json` 导出 manifest（工具 + ParamSpec + output_tabs） | [x] |
 
 ---
 
