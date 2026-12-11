@@ -35,10 +35,18 @@ fn configure_fonts_once() {
 }
 
 fn install_cjk_font(ctx: &egui::Context) {
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return; // 字体只需装一次；每帧 set_fonts 会清字体缓存
+    }
     let candidates = [
         "C:/Windows/Fonts/msyh.ttc",
         "C:/Windows/Fonts/msyhbd.ttc",
         "C:/Windows/Fonts/simsun.ttc",
+        // Linux 预览/开发环境（Noto CJK）
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
     ];
     let mut fonts = egui::FontDefinitions::default();
     for path in candidates.iter() {
@@ -663,7 +671,7 @@ impl MainApp {
 impl eframe::App for MainApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         install_cjk_font(ctx);
-        ctx.set_visuals(if self.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+        crate::theme::apply(ctx, self.dark);
         self.drain_events();
         self.drain_deep_events();
         self.drain_dyn_options();
@@ -733,12 +741,20 @@ impl eframe::App for MainApp {
         }
         let dyn_local = self.dyn_options.clone();
 
-        // ===== 顶部栏 =====
+        // ===== 顶部栏：品牌 + 工具按钮 + 状态胶囊 =====
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.heading("network-toolkit");
-                ui.separator();
-                ui.label(format!("Python: {}", python_label));
+                // 品牌区：琥珀色块 + 名称 + 版本角标
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                let accent = crate::theme::accent(dark);
+                ui.painter().rect(rect, egui::Rounding::same(6.0), accent, egui::Stroke::NONE);
+                crate::icons::draw(ui.painter(), crate::icons::Icon::Shield, rect.shrink(5.0),
+                    if dark { egui::Color32::from_rgb(32, 24, 12) } else { egui::Color32::WHITE });
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("network-toolkit").size(15.0).strong());
+                ui.label(egui::RichText::new("Rust UI · Python 引擎").small().weak());
+                ui.add_space(10.0);
                 ui.separator();
                 use crate::icons::{icon_button, Icon};
                 if icon_button(ui, if dark { Icon::Sun } else { Icon::Contrast },
@@ -748,25 +764,54 @@ impl eframe::App for MainApp {
                 if icon_button(ui, Icon::Layers, "定时总览") { want_open_schedule = true; }
                 if icon_button(ui, Icon::Key, "凭证管理") { want_open_cred = true; }
                 ui.separator();
-                if running { ui.colored_label(egui::Color32::YELLOW, "运行中…"); }
-                else { ui.label("空闲"); }
+                ui.label(egui::RichText::new(format!("Python: {}", python_label)).small().weak());
+
+                // 状态胶囊（右对齐）：色点 + 文案
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (pill_bg, dot, label) = if running {
+                        (egui::Color32::from_rgba_unmultiplied(232, 184, 77, 40),
+                         crate::theme::WARN, "运行中")
+                    } else {
+                        (egui::Color32::from_rgba_unmultiplied(95, 191, 139, 32),
+                         crate::theme::OK, "空闲")
+                    };
+                    let galley = ui.painter().layout_no_wrap(
+                        label.to_owned(), egui::FontId::proportional(12.0),
+                        ui.visuals().text_color());
+                    let pad_x = 10.0;
+                    let h = 22.0;
+                    let w = galley.size().x + pad_x * 2.0 + 16.0;
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+                    ui.painter().rect(rect, egui::Rounding::same(h / 2.0), pill_bg, egui::Stroke::NONE);
+                    ui.painter().circle_filled(egui::pos2(rect.left() + pad_x, rect.center().y), 4.0, dot);
+                    ui.painter().galley(
+                        egui::pos2(rect.left() + pad_x + 12.0, rect.center().y - galley.size().y / 2.0),
+                        galley, ui.visuals().text_color());
+                });
             });
+            ui.add_space(6.0);
         });
 
-        // ===== 左侧工具树 =====
+        // ===== 左侧工具树：分类标题 + 选中侧边强调条 + wip 徽标 =====
         egui::SidePanel::left("tools").default_width(230.0).show(ctx, |ui| {
+            ui.add_space(4.0);
             ui.heading("工具");
+            ui.add_space(2.0);
             ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if let Some(err) = &manifest_err {
-                    ui.colored_label(egui::Color32::RED, format!("清单加载失败：{}", err));
+                    ui.colored_label(crate::theme::ERR, format!("清单加载失败：{}", err));
                     if ui.button("重试").clicked() { want_retry = true; }
                 } else if has_manifest {
                     let mut seen_cats: Vec<String> = Vec::new();
                     for (cat, _, _, _, _) in &tree {
                         if !seen_cats.contains(cat) {
                             seen_cats.push(cat.clone());
-                            ui.collapsing(cat.clone(), |ui| render_tree_items(ui, &tree, cat, &mut want_select));
+                            ui.add_space(8.0);
+                            // 分类标题：小号弱化 + 左对齐，不与工具项抢视觉
+                            ui.label(egui::RichText::new(cat).size(11.5).strong().color(crate::theme::txt2(dark)));
+                            ui.add_space(2.0);
+                            render_tree_items(ui, &tree, cat, &mut want_select);
                         }
                     }
                 } else {
@@ -778,11 +823,32 @@ impl eframe::App for MainApp {
         // ===== 中央区 =====
         egui::CentralPanel::default().show(ctx, |ui| {
             let Some(t) = &tool else {
-                ui.centered_and_justified(|ui| { ui.label("请从左侧选择一个工具"); });
+                // 空状态：图标 + 引导文案，不是干巴巴一行字
+                ui.centered_and_justified(|ui| {
+                    ui.vertical_centered(|ui| {
+                        let size = 48.0;
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+                        let weak = ui.visuals().weak_text_color();
+                        crate::icons::draw(ui.painter(), crate::icons::Icon::Terminal, rect, weak);
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new("从左侧选择一个工具开始").size(15.0));
+                        ui.add_space(2.0);
+                        ui.label(egui::RichText::new("运行后结果、日志、图表将显示在这里").small().weak());
+                    });
+                });
                 return;
             };
-            ui.heading(&t.name);
-            if !t.description.is_empty() { ui.label(&t.description); }
+            // 标题区：名称 + 版本角标 + 描述
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(&t.name).size(18.0).strong());
+                if !t.version.is_empty() {
+                    ui.label(egui::RichText::new(format!("v{}", t.version)).small().weak());
+                }
+            });
+            if !t.description.is_empty() {
+                ui.label(egui::RichText::new(&t.description).small().weak());
+            }
+            ui.add_space(4.0);
             ui.separator();
 
             // 参数表单（Schema 驱动）
@@ -800,7 +866,7 @@ impl eframe::App for MainApp {
             });
 
             ui.horizontal(|ui| {
-                if crate::icons::icon_button(ui, crate::icons::Icon::Play, "运行") { want_run = true; }
+                if crate::icons::icon_button_ex(ui, crate::icons::Icon::Play, "运行", true) { want_run = true; }
                 if crate::icons::icon_button(ui, crate::icons::Icon::Stop, "取消") { want_cancel = true; }
                 ui.separator();
                 if t.show_kpi {
@@ -819,8 +885,32 @@ impl eframe::App for MainApp {
             let tabs = if t.output_tabs.is_empty() { vec!["result".to_string(), "log".to_string()] }
                        else { t.output_tabs.clone() };
             ui.horizontal(|ui| {
+                let accent = crate::theme::accent(dark);
                 for tab in &tabs {
-                    if ui.selectable_label(self.active_tab == *tab, tab_label(tab)).clicked() {
+                    let active = self.active_tab == *tab;
+                    let label = tab_label(tab);
+                    let font = egui::FontId::proportional(if active { 13.5 } else { 13.0 });
+                    let color = if active { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
+                    let galley = ui.painter().layout_no_wrap(label, font, color);
+                    let tw = galley.size().x + 20.0;
+                    let th = 30.0;
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(tw, th), egui::Sense::click());
+                    if resp.hovered() && !active {
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height() - 2.0)),
+                            egui::Rounding::same(4.0), ui.visuals().faint_bg_color);
+                    }
+                    ui.painter().galley(
+                        egui::pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0 - 1.0),
+                        galley, color);
+                    if active {
+                        // 激活项：底部琥珀条
+                        let bar = egui::Rect::from_min_size(
+                            egui::pos2(rect.left() + 4.0, rect.bottom() - 2.5),
+                            egui::vec2(rect.width() - 8.0, 2.5));
+                        ui.painter().rect_filled(bar, egui::Rounding::same(1.25), accent);
+                    }
+                    if resp.clicked() {
                         want_tab = Some(tab.clone());
                     }
                 }
@@ -959,16 +1049,65 @@ fn enabled_when_local(p: &ParamSpec, _keys: &[String], form: &HashMap<String, Fo
 }
 
 /// 工具树某一分类下的条目渲染；点击只记录 id，实际选择在外层执行。
+/// 选中项：左侧 3px 琥珀强调条 + 选区底色（视觉锚点）；wip 项：右侧小徽标。
 fn render_tree_items(
     ui: &mut egui::Ui,
     tree: &[(String, String, String, bool, bool)],
     cat: &str,
     want_select: &mut Option<String>,
 ) {
+    let dark = ui.visuals().dark_mode;
     for (c, id, name, wip, selected) in tree {
         if c != cat { continue; }
-        let label = if *wip { format!("{} (开发中)", name) } else { name.clone() };
-        if ui.selectable_label(*selected, label).clicked() {
+        let h = 26.0;
+        let width = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::click());
+        if resp.hovered() {
+            ui.painter().rect(rect,
+                egui::Rounding::same(4.0), ui.visuals().faint_bg_color, egui::Stroke::NONE);
+        }
+        if *selected {
+            // 选中：强调条 + 半透明选区底
+            let bar = egui::Rect::from_min_size(
+                egui::pos2(rect.left(), rect.top() + 3.0),
+                egui::vec2(3.0, rect.height() - 6.0));
+            ui.painter().rect_filled(bar, egui::Rounding::same(1.5), crate::theme::accent(dark));
+            ui.painter().rect_filled(rect,
+                egui::Rounding::same(4.0),
+                egui::Color32::from_rgba_unmultiplied(
+                    crate::theme::accent(dark).r(), crate::theme::accent(dark).g(),
+                    crate::theme::accent(dark).b(), 26));
+        }
+        // 名称（wip 弱化）
+        let text_color = if *wip {
+            ui.visuals().weak_text_color()
+        } else {
+            ui.visuals().text_color()
+        };
+        ui.painter().text(
+            egui::pos2(rect.left() + 12.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            name,
+            egui::FontId::proportional(13.0),
+            text_color,
+        );
+        if *wip {
+            // 「开发中」徽标：右侧胶囊
+            let label = "开发中";
+            let font = egui::FontId::proportional(10.0);
+            let galley = ui.painter().layout_no_wrap(label.to_owned(), font, egui::Color32::PLACEHOLDER);
+            let bw = galley.size().x + 10.0;
+            let bh = 15.0;
+            let br = egui::Rect::from_min_size(
+                egui::pos2(rect.right() - bw - 8.0, rect.center().y - bh / 2.0),
+                egui::vec2(bw, bh));
+            ui.painter().rect_filled(br, egui::Rounding::same(bh / 2.0),
+                egui::Color32::from_rgba_unmultiplied(232, 184, 77, 32));
+            ui.painter().galley(
+                egui::pos2(br.center().x - galley.size().x / 2.0, br.center().y - galley.size().y / 2.0),
+                galley, crate::theme::WARN);
+        }
+        if resp.clicked() {
             *want_select = Some(id.clone());
         }
     }
@@ -1051,9 +1190,9 @@ fn render_param(
 fn render_logs(ui: &mut egui::Ui, logs: &[(String, String)]) {
     for (level, msg) in logs {
         let color = match level.as_str() {
-            "ERROR" => egui::Color32::RED,
-            "WARN" => egui::Color32::YELLOW,
-            _ => egui::Color32::LIGHT_GRAY,
+            "ERROR" => crate::theme::ERR,
+            "WARN" => crate::theme::WARN,
+            _ => crate::theme::INFO,
         };
         ui.horizontal(|ui| {
             ui.colored_label(color, format!("[{}]", level));
@@ -1117,11 +1256,11 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData) {
     let y_label = if c.y_label.is_empty() { "值".to_string() } else { c.y_label.clone() };
     let x_label = if c.x_label.is_empty() { "序号".to_string() } else { c.x_label.clone() };
     let color_list = [
-        egui::Color32::from_rgb(231, 76, 60),
-        egui::Color32::from_rgb(52, 152, 219),
-        egui::Color32::from_rgb(46, 204, 113),
-        egui::Color32::from_rgb(155, 89, 182),
-        egui::Color32::from_rgb(241, 196, 15),
+        egui::Color32::from_rgb(240, 164, 92),  // 琥珀（主色）
+        egui::Color32::from_rgb(126, 168, 216), // 雾蓝
+        egui::Color32::from_rgb(95, 191, 139),  // 松绿
+        egui::Color32::from_rgb(201, 122, 162), // 藕紫
+        egui::Color32::from_rgb(232, 184, 77),  // 姜黄
     ];
     egui_plot::Plot::new(format!("plot_{}", c.key))
         .height(220.0)
@@ -1151,13 +1290,13 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData) {
                 plot_ui.line(
                     egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
                         .name(if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label })
-                        .color(egui::Color32::from_rgb(52, 152, 219))
+                        .color(crate::theme::INFO)
                         .width(1.6),
                 );
             }
         });
     if !c.no_reply.is_empty() {
-        ui.colored_label(egui::Color32::RED,
+        ui.colored_label(crate::theme::ERR,
             format!("无回包目标：{}", c.no_reply.join("、")));
     }
 }
@@ -1177,9 +1316,9 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
         let frac = (val.abs() / max_abs).min(1.0) as f32;
         // 值<=0 用绿色（CRC 回落），否则红色（增长）
         let color = if val <= 0.0 {
-            egui::Color32::from_rgb(39, 174, 96)
+            crate::theme::OK
         } else {
-            egui::Color32::from_rgb(231, 76, 60)
+            crate::theme::ERR
         };
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(label).small().monospace());
@@ -1204,7 +1343,7 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
                 plot_ui.line(
                     egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
                         .name("累计")
-                        .color(egui::Color32::from_rgb(52, 152, 219)),
+                        .color(crate::theme::INFO),
                 );
             });
     }
@@ -1234,7 +1373,7 @@ fn render_hostscan(
             hs.total, hs.alive, hs.dead, hs.cells.len()));
         ui.separator();
         let smb_label = if smb { "SMB探测：开" } else { "SMB探测：关" };
-        let smb_color = if smb { egui::Color32::from_rgb(231, 76, 60) } else { egui::Color32::GRAY };
+        let smb_color = if smb { crate::theme::ERR } else { ui.visuals().weak_text_color() };
         if ui.add(egui::Button::new(egui::RichText::new(smb_label).color(smb_color))).clicked() {
             *want_toggle_smb = true;
         }
@@ -1244,7 +1383,7 @@ fn render_hostscan(
             ("存活", egui::Color32::from_rgb(52, 211, 153)),
             ("离线", egui::Color32::from_rgb(248, 113, 113)),
             ("未扫描", egui::Color32::from_rgb(100, 116, 139)),
-            ("扫描中", egui::Color32::from_rgb(34, 211, 238)),
+            ("扫描中", crate::theme::INFO),
         ] {
             ui.colored_label(color, "■");
             ui.label(egui::RichText::new(txt).small());
@@ -1269,13 +1408,13 @@ fn render_hostscan(
                         let scanned = hs.cells.contains_key(ip);
                         let is_scanning = hs.scanning.as_deref() == Some(ip.as_str());
                         let (fill, text_color) = if is_scanning {
-                            (egui::Color32::from_rgb(34, 211, 238), egui::Color32::BLACK)
+                            (crate::theme::INFO, egui::Color32::WHITE)
                         } else if !scanned {
                             (egui::Color32::from_rgb(71, 85, 105), egui::Color32::LIGHT_GRAY)
                         } else if alive {
-                            (egui::Color32::from_rgb(52, 211, 153), egui::Color32::BLACK)
+                            (crate::theme::OK, egui::Color32::from_rgb(16, 28, 20))
                         } else {
-                            (egui::Color32::from_rgb(248, 113, 113), egui::Color32::BLACK)
+                            (crate::theme::ERR, egui::Color32::from_rgb(32, 16, 16))
                         };
                         let last = ip.rsplit('.').next().unwrap_or(ip);
                         let btn = egui::Button::new(egui::RichText::new(last).small().color(text_color))
@@ -1310,7 +1449,7 @@ fn render_hostscan(
 fn render_scan_detail(ui: &mut egui::Ui, hs: &HostScanState) {
     ui.strong("主机详情");
     if let Some(ip) = &hs.scanning {
-        ui.colored_label(egui::Color32::from_rgb(34, 211, 238), format!("深度扫描中：{} …", ip));
+        ui.colored_label(crate::theme::INFO, format!("深度扫描中：{} …", ip));
         return;
     }
     let Some(info) = &hs.detail else {
@@ -1327,7 +1466,7 @@ fn render_scan_detail(ui: &mut egui::Ui, hs: &HostScanState) {
         ui.label(egui::RichText::new(&info.sysdescr).small().weak());
     }
     if !info.error.is_empty() {
-        ui.colored_label(egui::Color32::RED, &info.error);
+        ui.colored_label(crate::theme::ERR, &info.error);
     }
     ui.separator();
     // 服务徽章（常见端口）
@@ -1425,7 +1564,7 @@ fn render_schedule_window(
         .default_size(egui::Vec2::new(680.0, 440.0))
         .show(ctx, |ui| {
             if !st.running.is_empty() {
-                ui.colored_label(egui::Color32::YELLOW, &st.running);
+                ui.colored_label(crate::theme::WARN, &st.running);
             }
             if st.entries.is_empty() {
                 ui.label("暂无定时任务（在「定时设置」里配置）");
@@ -1554,7 +1693,14 @@ fn render_result_panel(
     egui::Grid::new("result_grid").striped(true).num_columns(cols.len().max(1)).show(ui, |ui| {
         for (i, c) in cols.iter().enumerate() {
             let marker = if sort_col == Some(i) { if sort_asc { " ▲" } else { " ▼" } } else { "" };
-            if ui.button(format!("{}{}", c, marker)).clicked() {
+            let active = sort_col == Some(i);
+            let color = if active {
+                crate::theme::accent(ui.visuals().dark_mode)
+            } else {
+                ui.visuals().text_color()
+            };
+            let rt = egui::RichText::new(format!("{}{}", c, marker)).strong().color(color);
+            if ui.add(egui::Button::new(rt).frame(false)).clicked() {
                 *want_sort = Some(i);
             }
         }
@@ -1563,9 +1709,9 @@ fn render_result_panel(
             for col in 0..cols.len().max(1) {
                 let text = row.get(col).cloned().unwrap_or_default();
                 if text.contains("失败") || text.contains("超时") || text.contains("FAIL") {
-                    ui.colored_label(egui::Color32::RED, text);
+                    ui.colored_label(crate::theme::ERR, text);
                 } else if text.contains("成功") || text == "OK" {
-                    ui.colored_label(egui::Color32::from_rgb(52, 211, 153), text);
+                    ui.colored_label(crate::theme::OK, text);
                 } else {
                     ui.label(text);
                 }
@@ -1606,7 +1752,7 @@ fn render_history_window(
             }
             if !st.msg.is_empty() {
                 ui.separator();
-                ui.colored_label(egui::Color32::RED, &st.msg);
+                ui.colored_label(crate::theme::ERR, &st.msg);
             }
         });
 }
