@@ -1,0 +1,5 @@
+# Win7 兼容：Rust 1.77 是最后一个把 Windows 7 列为 Tier1/target 支持的主版本。
+# 1.78+ 起 MSRV 抬高且 std 最低要求提升到 Win10。锁 1.77.2 保证产物可跑 Win7。
+[toolchain]
+channel = "1.77.2"
+components = ["rustfmt", "clippy"]

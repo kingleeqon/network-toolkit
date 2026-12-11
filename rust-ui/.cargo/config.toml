@@ -1,0 +1,8 @@
+# 让新版本 Cargo 在解析依赖时优先选择兼容 rust-version=1.77 的版本，
+# 避免传递依赖（如 calloop）漂移要求 edition2024。
+[resolver]
+incompatible-rust-versions = "fallback"
+
+# Windows 交叉编译：使用 mingw-w64 链接器（Linux 沙箱产出 Windows exe）
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
