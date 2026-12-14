@@ -1605,7 +1605,7 @@ impl eframe::App for MainApp {
                     "result" => render_result_panel(ui, &cols, &view_rows, sort_col, sort_asc,
                         filter, status_filter, exp_path, exp_msg, &mut want_sort,
                         &mut want_export_kind, &mut want_history, &mut want_open_dir,
-                        ui_scale, total_rows),
+                        ui_scale, total_rows, running),
                     "log" => render_logs(ui, logs, &mut want_export_log, &mut want_clear_logs),
                     "summary" => render_summary(ui, ctrl),
                     "chart" => render_charts(ui, charts, chart_expanded, &mut want_expand_chart),
@@ -2485,6 +2485,7 @@ fn render_result_panel(
     want_open_dir: &mut bool,
     ui_scale: f32,
     total_rows: usize,
+    running: bool,
 ) {
     ui.horizontal_wrapped(|ui| {
         ui.label("状态：");
@@ -2517,7 +2518,16 @@ fn render_result_panel(
     ui.separator();
 
     if rows.is_empty() {
-        ui.label(if filter.is_empty() && *status_filter == StatusFilter::All { "本次未产生结果数据" } else { "无匹配结果" });
+        // 跑着的时候空表最容易被当成"卡死了"：给个明确的等待态，
+        // 说明结果是一条条出来的，不是攒到最后才显示。
+        if running {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("运行中，正在等首批结果…（每个目标跑完先出一行，持续模式默认 60 秒收尾）");
+            });
+        } else {
+            ui.label(if filter.is_empty() && *status_filter == StatusFilter::All { "本次未产生结果数据" } else { "无匹配结果" });
+        }
         return;
     }
     egui::Grid::new("result_grid").striped(true).num_columns(cols.len().max(1)).show(ui, |ui| {
