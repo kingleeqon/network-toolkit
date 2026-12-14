@@ -139,3 +139,24 @@
 | R8 | 全局字号/全屏/搜索缺失 | 未复刻 | 顶栏补 A+/A-（ctx zoom）+ 全屏切换；侧栏补工具搜索框 |
 
 **本轮验证**：Rust 单测 11 项全过（含 error/done、validate、enabled_when 新增用例）；14 个工具在 GBK 编码下 bridge 端到端全通过、消息流完整；Windows 交叉编译 release 成功、无 UCRT/Vulkan 依赖；Xvfb 真渲染确认中文无乱码、新控件到位。
+
+---
+
+## 补测与修复记录（Win 环境回归，第三轮）
+
+上一轮补完后继续在 Xvfb 里真跑界面，又挖出一层更致命的问题和几处没验证到的 bug：
+
+| # | 问题 | 根因 | 修复 |
+|---|---|---|---|
+| R9 | **点运行手一停就永远没结果** | egui 事件驱动，无输入不重绘 → `update` 不跑 → `drain_events` 收不到子进程已写入 channel 的消息，界面冻在点下去那一帧 | 运行中/后台线程待收时 `ctx.request_repaint_after(60ms)` |
+| R10 | 「已加载 N 台」从不显示 | `call_action` 成功返回的已是 `payload.data`，`drain_preview` 又去查 `ok` 字段，永远判失败 | 直接用返回值，去掉多余的 ok 判断 |
+| R11 | 「选择…」按钮和回显被挤出可视区 | `available_width() - 62`，Grid 单元格里 available_width 是整列剩余宽度 | `clamp(120, 430)`，回显文案缩短，异常详情放悬浮提示 |
+| R12 | 两个弹窗叠加看不清 | wip 提示与参数校验弹窗同时渲染 | 其他弹窗开着时 wip 提示让位 |
+| R13 | 跑完停在空页以为没出图 | 未复刻 `_select_best_tab` | `pick_best_tab`：网段扫描 > 图表 > 结果 > 日志 |
+| R14 | 无收起参数、图表无法放大 | 未复刻 `toggle_form_pane` / 卡片 ⤢ | 标题右侧"收起/展开参数"；图表卡片"放大/还原"（高 220→420） |
+| R15 | 日志不能导出、不能清空 | 未复刻 `log_view` 工具栏 | 日志页补行数、清空、导出（落 output/<工具>/run_<ts>.log） |
+| R16 | 参数区右侧历史结果面板整个缺失 | 只写了 `load_result_files` 从未渲染 | 补面板：按工具 `result_files_param` 扫目录（后台线程）、双击载入、刷新/打开目录；新增 `tool_list_files`/`tool_load_file`/`open_path` action |
+| R17 | 无 F11/Esc 快捷键 | 未复刻 `bind_all` | 补 F11 全屏、Esc 退全屏（有弹窗时让弹窗处理） |
+| R18 | 失败弹窗只说"查看日志" | 兜底文案过于笼统 | 把最后一条 ERROR 日志原文放进弹窗 |
+
+**本轮验证**：Xvfb 真渲染 + 自动运行逐张截图核对——demo_scan 8 台结果上表、状态筛选（失败仅剩失败行）、crc_trend 造三天历史出两张条形图并自动切图表页、必填为空弹校验窗、FAILED 弹窗带错误原文、设备清单 3 台回显完整、收起参数与放大按钮均生效。单测 11 项过，14 工具 GBK e2e 全过，Windows release 无 UCRT/Vulkan。
