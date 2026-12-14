@@ -274,6 +274,66 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
                 subprocess.Popen(["xdg-open", str(target)])
             return {"ok": True, "data": {"dir": str(target)}}
 
+        if action == "tool_list_files":
+            # 参数区右侧那个「历史结果」列表（原版 _refresh_result_files）：
+            # 目录取的是工具自己声明的 result_files_param 参数值，不是 output 下面瞎猜。
+            from core.registry import Registry
+            tool_id = str(params.get("tool_id", ""))
+            folder = str(params.get("folder", ""))
+            reg = Registry(BASE_DIR / "tools")
+            reg.discover()
+            tool = reg.get(tool_id)
+            if tool is None:
+                return {"ok": False, "error": "未找到工具：%s" % tool_id}
+            if not folder:
+                return {"ok": True, "data": {"files": []}}
+            try:
+                files = tool.list_result_files(folder) or []
+            except Exception as exc:
+                return {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+            return {"ok": True, "data": {"files": [{"name": n, "path": p} for n, p in files]}}
+
+        if action == "tool_load_file":
+            # 双击历史结果读进结果表（原版 _open_selected_result → load_result_file）
+            from core.registry import Registry
+            tool_id = str(params.get("tool_id", ""))
+            path = str(params.get("path", ""))
+            reg = Registry(BASE_DIR / "tools")
+            reg.discover()
+            tool = reg.get(tool_id)
+            if tool is None:
+                return {"ok": False, "error": "未找到工具：%s" % tool_id}
+            try:
+                loaded = tool.load_result_file(path)
+            except Exception as exc:
+                return {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+            if not loaded:
+                return {"ok": False, "error": "这个工具不支持载入历史结果"}
+            cols, rows = loaded
+            return {"ok": True, "data": {
+                "columns": list(cols or []),
+                "rows": [["" if v is None else str(v) for v in r] for r in (rows or [])],
+            }}
+
+        if action == "open_path":
+            # 打开用户在参数里自己填的结果目录（原版「打开目录」按钮就干这个）。
+            # 只开目录、只走系统文件管理器，不拼 shell，路径是用户自己填的。
+            import subprocess
+            import sys
+            folder = str(params.get("folder", ""))
+            if not folder:
+                return {"ok": False, "error": "目录为空"}
+            target = Path(folder).expanduser()
+            if not target.is_dir():
+                return {"ok": False, "error": "目录不存在：%s" % target}
+            if sys.platform.startswith("win"):
+                subprocess.Popen(["explorer", str(target)])
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(target)])
+            else:
+                subprocess.Popen(["xdg-open", str(target)])
+            return {"ok": True, "data": {"dir": str(target)}}
+
         if action == "export_result":
             from core.result_writer import export_rows
             path = str(params.get("path", ""))

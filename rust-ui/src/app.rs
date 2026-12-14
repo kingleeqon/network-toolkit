@@ -235,8 +235,11 @@ struct MainApp {
     // 设备清单"已加载 N 台"预览：key -> (数量, 提示行)
     device_preview: HashMap<String, (i64, Vec<String>)>,
     pending_preview_rxs: Vec<Receiver<(String, Option<serde_json::Value>)>>,
-    // 结果目录里的文件列表（对齐原 _build_result_files_panel）
-    result_files: Vec<String>,
+    pending_files_rx: Option<Receiver<Option<serde_json::Value>>>, // 后台扫历史结果列表
+    // 结果目录里的文件列表（对齐原 _build_result_files_panel），存 (显示名, 完整路径)
+    result_files: Vec<(String, String)>,
+    form_collapsed: bool,        // 收起参数区，把高度让给图表/结果
+    chart_expanded: Option<usize>, // 哪张图被点了 ⤢ 放大
     logs: Vec<(String, String)>, // (level, msg)
     progress: (i64, i64, String),
     control: Option<ControlInfo>,
@@ -295,7 +298,10 @@ impl MainApp {
             picker: FilePickerState::default(),
             device_preview: HashMap::new(),
             pending_preview_rxs: Vec::new(),
+            pending_files_rx: None,
             result_files: Vec::new(),
+            form_collapsed: false,
+            chart_expanded: None,
             logs: Vec::new(),
             progress: (0, 0, String::new()),
             control: None,
@@ -346,6 +352,22 @@ impl MainApp {
             }
             if t.wip {
                 self.wip_notice = Some(t.name.clone());
+            }
+            // 切工具就把这工具的历史结果列出来（原版 _build_result_files_panel 的时机）
+            self.load_result_files(id.to_string(), String::new());
+            self.chart_expanded = None;
+            // 原版切工具时会拿清单路径再算一次「已加载 N 台」，我这儿也补上
+            let device_keys: Vec<String> = t.params.iter()
+                .filter(|p| p.kind == "device_list")
+                .map(|p| p.key.clone())
+                .collect();
+            let tid = id.to_string();
+            for k in device_keys {
+                let path = self.forms.get(&tid).and_then(|m| m.get(&k))
+                    .map(|v| v.as_param()).unwrap_or_default();
+                if !path.trim().is_empty() {
+                    self.refresh_device_preview(tid.clone(), k, path);
+                }
             }
         }
     }
@@ -562,11 +584,11 @@ impl MainApp {
             Err(std::sync::mpsc::TryRecvError::Empty) => true,
         });
         for (key, got) in done {
-            let entry = match got.and_then(|v| {
-                if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) { Some(v) } else { None }
-            }) {
-                Some(v) => {
-                    let d = v.get("data").cloned().unwrap_or(serde_json::Value::Null);
+            // 注意：call_action 成功的返回值已经是 payload.data 了（fail 会走 Err）。
+            // 我早先在这儿又查了一遍 ok 字段，导致永远判成"清单读取失败"，
+            // 「已加载 N 台」就从来没露过面。
+            let entry = match got {
+                Some(d) => {
                     let count = d.get("count").and_then(|x| x.as_i64()).unwrap_or(0);
                     let errs = d.get("errors").and_then(|x| x.as_array()).cloned().unwrap_or_default();
                     let lines: Vec<String> = errs.iter().take(4)
@@ -754,6 +776,24 @@ impl MainApp {
     /// 打开当前工具的结果目录（对齐原 open_output_dir），顺手刷新文件列表。
     fn open_result_dir(&mut self) {
         let tool_id = self.selected.clone().unwrap_or_default();
+        // 工具声明了 result_files_param 的话，「打开目录」开的就该是这个参数指的目录，
+        // 跟原版 _result_files_folder 一致；没声明才退回到 output 下的任务目录。
+        if let Some(t) = self.tool() {
+            if !t.result_files_param.is_empty() {
+                let folder = self.forms.get(&tool_id)
+                    .and_then(|m| m.get(&t.result_files_param))
+                    .map(|v| v.as_param()).unwrap_or_default();
+                if !folder.trim().is_empty() {
+                    let params = vec![("folder".to_string(), folder.clone())];
+                    match call_action(&self.python, &self.app_dir, "open_path", &params) {
+                        Ok(_) => self.push_log("INFO", format!("已打开结果目录：{}", folder)),
+                        Err(e) => self.export_msg = format!("打开失败：{}", e),
+                    }
+                    self.load_result_files(tool_id, String::new());
+                    return;
+                }
+            }
+        }
         // 优先用 control 里的 output_dir（本次运行的），取最后一段目录名
         let rel = self.control.as_ref()
             .and_then(|c| if c.output_dir.is_empty() { None } else { Some(c.output_dir.clone()) })
@@ -773,13 +813,83 @@ impl MainApp {
         }
     }
 
-    /// 刷新结果目录的文件列表（对齐原 _refresh_result_files）。
-    fn load_result_files(&mut self, tool_id: String, rel: String) {
-        let params = vec![("tool_id".to_string(), tool_id), ("dir".to_string(), rel)];
-        if let Ok(v) = call_action(&self.python, &self.app_dir, "list_output_files", &params) {
-            if let Some(arr) = v.get("files").and_then(|x| x.as_array()) {
-                self.result_files = arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
+    /// 刷新参数区右侧的历史结果列表（对齐原 _refresh_result_files）。
+    /// 目录不猜 output 子目录，取工具自己声明的 result_files_param 参数值。
+    /// 原版这里特意放后台线程：结果目录常在共享盘上，glob 一卡就是几秒，
+    /// 主线程干等就是「切个工具界面没反应」。我也丢给线程，扫完下一帧收编。
+    fn load_result_files(&mut self, tool_id: String, _rel: String) {
+        let tool = match self.tool() { Some(t) => t.clone(), None => return };
+        if tool.result_files_param.is_empty() {
+            self.result_files.clear();
+            return;
+        }
+        let folder = self.forms.get(&tool_id)
+            .and_then(|m| m.get(&tool.result_files_param))
+            .map(|v| v.as_param()).unwrap_or_default();
+        if folder.trim().is_empty() {
+            self.result_files.clear();
+            return;
+        }
+        // 等后台扫的时候先把旧工具的文件清掉，别让人误点
+        self.result_files.clear();
+        let params = vec![
+            ("tool_id".to_string(), tool_id),
+            ("folder".to_string(), folder),
+        ];
+        let py = self.python.clone();
+        let dir = self.app_dir.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending_files_rx = Some(rx);
+        std::thread::spawn(move || {
+            let got = call_action(&py, &dir, "tool_list_files", &params).ok();
+            let _ = tx.send(got);
+        });
+    }
+
+    /// 收编后台扫出来的文件列表。
+    fn drain_result_files(&mut self) {
+        let rx = match self.pending_files_rx.take() { Some(r) => r, None => return };
+        match rx.try_recv() {
+            Ok(got) => {
+                self.result_files = got
+                    .and_then(|v| v.get("files").and_then(|x| x.as_array()).cloned())
+                    .map(|arr| arr.iter().filter_map(|x| {
+                        let name = x.get("name").and_then(|s| s.as_str())?;
+                        let path = x.get("path").and_then(|s| s.as_str())?;
+                        Some((name.to_string(), path.to_string()))
+                    }).collect())
+                    .unwrap_or_default();
             }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                // 还没扫完，把 handle 放回去下一帧再收
+                self.pending_files_rx = Some(rx);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+        }
+    }
+
+    /// 双击历史结果把它读进结果表（对齐原 _open_selected_result）。
+    fn load_tool_result_file(&mut self, path: String) {
+        let tool_id = self.selected.clone().unwrap_or_default();
+        let params = vec![
+            ("tool_id".to_string(), tool_id),
+            ("path".to_string(), path),
+        ];
+        match call_action(&self.python, &self.app_dir, "tool_load_file", &params) {
+            Ok(v) => {
+                #[derive(Deserialize)]
+                struct Wr { columns: Vec<String>, rows: Vec<Vec<String>> }
+                match serde_json::from_value::<Wr>(v) {
+                    Ok(w) => {
+                        self.result_cols = w.columns;
+                        self.result_rows = w.rows;
+                        self.active_tab = "result".into();
+                        self.push_log("INFO", format!("已载入历史结果（{} 行）", self.result_rows.len()));
+                    }
+                    Err(e) => self.export_msg = format!("解析失败：{}", e),
+                }
+            }
+            Err(e) => self.export_msg = format!("载入失败：{}", e),
         }
     }
 
@@ -889,6 +999,7 @@ impl MainApp {
     fn drain_events(&mut self) {
         let events = self.session.as_ref().map(|s| s.try_recv()).unwrap_or_default();
         let mut refresh_files: Option<String> = None;
+        let mut auto_tab = false; // 任务收尾后要不要自动切到有内容的页
         for ev in events {
             match ev {
                 BridgeEvent::Message(m) => {
@@ -939,12 +1050,20 @@ impl MainApp {
                             format!("任务结束：state={} exit={} 耗时统计 {:?}", state, exit,
                                 self.control.as_ref().map(|c| &c.stats)),
                         );
-                        // 失败了但没收到 error 消息（比如引擎直接 FAILED），也要让用户看见
+                        // 失败了但没收到 error 消息（比如引擎直接 FAILED），也要让用户看见。
+                        // 光说"看日志"等于让人自己翻，我把最后一条 ERROR 日志原文放弹窗里。
                         if state == "FAILED" && !self.notice.open {
+                            let last_err = self.logs.iter().rev()
+                                .find(|(lv, _)| lv == "ERROR")
+                                .map(|(_, m)| m.clone());
+                            let body = match last_err {
+                                Some(m) => m,
+                                None => format!("任务以失败状态结束（退出码 {}）。请查看日志定位原因。", exit),
+                            };
                             self.notice = NoticeState {
                                 open: true,
                                 title: "任务失败".into(),
-                                body: format!("任务以失败状态结束（退出码 {}）。请查看日志定位原因。", exit),
+                                body,
                                 kind: NoticeKind::Error,
                             };
                         }
@@ -954,6 +1073,9 @@ impl MainApp {
                                 .file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
                             refresh_files = Some(rel);
                         }
+                        // 原版 _select_best_tab：跑完自动跳到最该看的那页，
+                        // 不然 crc_trend 跑完还停在结果页，用户以为没出图
+                        auto_tab = true;
                     }
                 }
                 BridgeEvent::BadLine(line) => self.push_log("WARN", format!("忽略坏行：{}", line)),
@@ -968,6 +1090,25 @@ impl MainApp {
             let tool_id = self.selected.clone().unwrap_or_default();
             self.load_result_files(tool_id, rel);
         }
+        if auto_tab { self.pick_best_tab(); }
+    }
+
+    /// 跑完之后挑最有内容的页：网段扫描 > 图表 > 结果表 > 日志。
+    /// 顺序是照着原版 _select_best_tab 定的，理由一样——别把刚画好的图盖住。
+    fn pick_best_tab(&mut self) {
+        let tabs = self.tool().map(|t| t.output_tabs.clone()).unwrap_or_default();
+        let has_chart = !self.charts.is_empty();
+        let has_result = !self.result_rows.is_empty();
+        let next = if tabs.iter().any(|t| t == "hostscan") {
+            "hostscan"
+        } else if has_chart && tabs.iter().any(|t| t == "chart") {
+            "chart"
+        } else if has_result && tabs.iter().any(|t| t == "result") {
+            "result"
+        } else {
+            "log"
+        };
+        self.active_tab = next.to_string();
     }
 
     fn running(&self) -> bool { self.session.is_some() }
@@ -977,10 +1118,36 @@ impl eframe::App for MainApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         install_cjk_font(ctx);
         crate::theme::apply(ctx, self.dark);
+        // egui 是事件驱动的：没有鼠标键盘事件它就不重绘，drain_events 也不会跑。
+        // 之前我漏了这个——用户点完"运行"手一停，界面就冻在那一帧，子进程早就跑完把
+        // 结果写进 channel 了，可界面永远不去收，看着就是"点了没结果"。
+        // 只要有任务在跑或者后台线程还等着收活，我就自己叫重绘。
+        let busy = self.running()
+            || !self.pending_preview_rxs.is_empty()
+            || self.pending_files_rx.is_some()
+            || !self.dyn_rxs.is_empty()
+            || self.deep_rx.is_some();
+        if busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        }
+        // F11 全屏 / Esc 退出全屏，跟原版 bind_all 一个口径。
+        // 有弹窗开着时 Esc 先关弹窗，别把人正在填的表单顺带关了。
+        let any_modal = self.notice.open || self.picker.open
+            || self.history_dlg.open || self.daily_dlg.open
+            || self.schedule_dlg.open || self.cred_dlg.open;
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.fullscreen = !self.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !any_modal && self.fullscreen {
+            self.fullscreen = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
         self.drain_events();
         self.drain_deep_events();
         self.drain_dyn_options();
         self.drain_preview();
+        self.drain_result_files();
 
         // ===== 先把数据备好：闭包里要读的我都 clone 成局部的，闭包里就不攥着 &self 了 =====
         let python_label = self.python.clone();
@@ -1010,6 +1177,8 @@ impl eframe::App for MainApp {
         }
         let has_manifest = self.manifest.is_some();
         let tool = self.tool().cloned(); // Option<Tool> 局部所有权
+        let form_collapsed = self.form_collapsed;
+        let mut want_fold_form = false;
 
         // 意图我先记下来：闭包里只管写，真要执行统一挪到闭包外
         let mut want_select: Option<String> = None;
@@ -1031,6 +1200,11 @@ impl eframe::App for MainApp {
         let mut want_export_kind: Option<ExportKind> = None;
         let mut want_history = false;
         let mut want_open_dir = false;
+        let mut want_load_file: Option<String> = None; // 双击历史结果载入
+        let mut want_refresh_files = false;            // 手动刷新历史结果列表
+        let mut want_export_log = false;
+        let mut want_expand_chart: Option<usize> = None;
+        let mut want_clear_logs = false;
         // 表单的局部值：[(参数key, 规格, 当前值, 是否启用)]
         let mut form_local: Vec<(String, ParamSpec, FormValue, bool)> = Vec::new();
         if let Some(t) = &tool {
@@ -1058,6 +1232,8 @@ impl eframe::App for MainApp {
         }
         let dyn_local = self.dyn_options.clone();
         let preview_local = self.device_preview.clone();
+        let files_local = self.result_files.clone();
+        let has_files_param = self.tool().map(|t| !t.result_files_param.is_empty()).unwrap_or(false);
 
         // ===== 顶栏：品牌、工具按钮、状态胶囊 =====
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
@@ -1171,6 +1347,12 @@ impl eframe::App for MainApp {
                 if !t.version.is_empty() {
                     ui.label(egui::RichText::new(format!("v{}", t.version)).small().weak());
                 }
+                // 看图表时一键收起参数区腾高度，原版 btn_fold 那个意思
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button(if form_collapsed { "展开参数" } else { "收起参数" }).clicked() {
+                        want_fold_form = true;
+                    }
+                });
             });
             if !t.description.is_empty() {
                 ui.label(egui::RichText::new(&t.description).small().weak());
@@ -1180,6 +1362,7 @@ impl eframe::App for MainApp {
 
             // 参数表单直接照着清单里的 schema 画
             let tid = form_tool_id.clone().unwrap_or_default();
+            if !form_collapsed {
             egui::Grid::new("form").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 for (key, spec, val, enabled) in form_local.iter_mut() {
                     ui.add_enabled(*enabled, egui::Label::new(&spec.label));
@@ -1193,6 +1376,33 @@ impl eframe::App for MainApp {
                     ui.end_row();
                 }
             });
+
+            // 参数区底下的历史结果小面板（原版摆在参数右边，窄屏才收起来；
+            // 这里直接放下面，双击某条就把结果读进结果表）
+            if has_files_param {
+                ui.add_space(6.0);
+                egui::CollapsingHeader::new(format!("历史结果（结果输出目录）· {} 个", files_local.len()))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.small_button("刷新").clicked() { want_refresh_files = true; }
+                            if ui.small_button("打开目录").clicked() { want_open_dir = true; }
+                            ui.label(egui::RichText::new("双击载入结果表").small().weak());
+                        });
+                        if files_local.is_empty() {
+                            ui.label(egui::RichText::new("（目录里还没有结果文件，先在参数里填「结果输出目录」）").small().weak());
+                        } else {
+                            egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                                for (name, path) in files_local.iter() {
+                                    let resp = ui.selectable_label(false, name);
+                                    if resp.double_clicked() { want_load_file = Some(path.clone()); }
+                                    resp.on_hover_text(path);
+                                }
+                            });
+                        }
+                    });
+            }
+            } // if !form_collapsed
 
             ui.horizontal(|ui| {
                 if crate::icons::icon_button_ex(ui, crate::icons::Icon::Play, "运行", true) { want_run = true; }
@@ -1298,6 +1508,7 @@ impl eframe::App for MainApp {
             let exp_path = &mut self.export_path;
             let exp_msg = &self.export_msg;
             let ui_scale = self.ui_scale;
+        let chart_expanded = self.chart_expanded;
             let total_rows = self.result_rows.len();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 match active.as_str() {
@@ -1305,9 +1516,9 @@ impl eframe::App for MainApp {
                         filter, status_filter, exp_path, exp_msg, &mut want_sort,
                         &mut want_export_kind, &mut want_history, &mut want_open_dir,
                         ui_scale, total_rows),
-                    "log" => render_logs(ui, logs),
+                    "log" => render_logs(ui, logs, &mut want_export_log, &mut want_clear_logs),
                     "summary" => render_summary(ui, ctrl),
-                    "chart" => render_charts(ui, charts),
+                    "chart" => render_charts(ui, charts, chart_expanded, &mut want_expand_chart),
                     "hostscan" => render_hostscan(ui, hs, smb, &mut want_deep, &mut want_toggle_smb),
                     _ => { ui.label("未知标签页"); }
                 }
@@ -1325,12 +1536,15 @@ impl eframe::App for MainApp {
         let mut want_load_history: Option<String> = None;
         render_history_window(ctx, &mut self.history_dlg, &mut want_load_history);
 
-        // 开发中工具的提示
+        // 开发中工具的提示。别的弹窗（参数有误/任务失败）开着的时候我先让位，
+        // 两个窗口叠在一起谁也看不清
         if let Some(name) = self.wip_notice.clone() {
+            if !self.notice.open {
             egui::Window::new("功能开发中").collapsible(false).resizable(false).show(ctx, |ui| {
                 ui.label(format!("「{}」功能还在开发中，敬请期待。", name));
                 if ui.button("知道了").clicked() { self.wip_notice = None; }
             });
+            }
         }
 
         // 通用通知弹窗：error/done/校验失败都走这儿（替代 Python 的 Messagebox）
@@ -1417,6 +1631,33 @@ impl eframe::App for MainApp {
             for (key, _, val, _) in form_local {
                 form.insert(key, val);
             }
+        }
+        if let Some(path) = want_load_file { self.load_tool_result_file(path); }
+        if want_fold_form { self.form_collapsed = !self.form_collapsed; }
+        if let Some(i) = want_expand_chart {
+            self.chart_expanded = if self.chart_expanded == Some(i) { None } else { Some(i) };
+        }
+        if want_clear_logs { self.logs.clear(); }
+        if want_export_log {
+            // 原版弹保存框；我没引系统对话框，直接落到这个工具的输出目录，
+            // 文件名带时间戳，导完把路径写进日志里，用户顺着点就行。
+            let tool_id = self.selected.clone().unwrap_or_default();
+            let dir = std::path::PathBuf::from(&self.app_dir).join("output").join(&tool_id);
+            let _ = std::fs::create_dir_all(&dir);
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let path = dir.join(format!("run_{}.log", ts));
+            let content = self.logs.iter()
+                .map(|(l, m)| format!("[{}] {}", l, m))
+                .collect::<Vec<_>>().join("\r\n");
+            match std::fs::write(&path, content) {
+                Ok(_) => self.push_log("INFO", format!("日志已导出：{}", path.display())),
+                Err(e) => self.push_log("ERROR", format!("导出日志失败：{}", e)),
+            }
+        }
+        if want_refresh_files {
+            let id = self.selected.clone().unwrap_or_default();
+            self.load_result_files(id, String::new());
         }
         if let Some((key, spec)) = want_pick { self.open_picker(key, &spec); }
         if want_run { self.start_run(); }
@@ -1574,8 +1815,10 @@ fn render_param(
         "file" | "dir" | "device_list" => {
             if let FormValue::Text(s) = val {
                 ui.horizontal(|ui| {
-                    let w = ui.available_width() - 62.0;
-                    ui.add(egui::TextEdit::singleline(s).desired_width(w.max(80.0)));
+                    // 宽度得留出"选择…"的位置：Grid 单元格里 available_width 是整列剩余，
+                    // 直接减 62 在窄窗口下会把按钮和回显全挤出可视区（真机截过才发现）
+                    let w = (ui.available_width() - 90.0).clamp(120.0, 430.0);
+                    ui.add(egui::TextEdit::singleline(s).desired_width(w));
                     if ui.button("选择…").on_hover_text("打开文件选择窗口").clicked() {
                         intent.pick_file = true;
                     }
@@ -1583,10 +1826,11 @@ fn render_param(
                 // 设备清单选完立即回显"已加载 N 台"（对齐 form_builder）
                 if p.kind == "device_list" {
                     if let Some((count, errs)) = device_count {
+                        // 文字短一点：长句子在窄窗口会被右边缘切掉，异常详情放进悬浮提示
                         let txt = if errs.is_empty() {
                             format!("已加载 {} 台", count)
                         } else {
-                            format!("已加载 {} 台，{} 条提示", count, errs.len())
+                            format!("已加载 {} 台 · {} 条提示", count, errs.len())
                         };
                         let tip = errs.join("\n");
                         let rt = egui::RichText::new(&txt).small().color(
@@ -1610,7 +1854,27 @@ fn render_param(
     intent
 }
 
-fn render_logs(ui: &mut egui::Ui, logs: &[(String, String)]) {
+fn render_logs(
+    ui: &mut egui::Ui,
+    logs: &[(String, String)],
+    want_export: &mut bool,
+    want_clear: &mut bool,
+) {
+    // 原版日志页有条工具栏：行数、清空、导出日志。之前我只画了正文，
+    // 跑完想把日志发给别人都没法存，这回补上。
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(format!("运行日志 · {} 行", logs.len())).small().weak());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("导出日志").clicked() { *want_export = true; }
+            if ui.small_button("清空").clicked() { *want_clear = true; }
+        });
+    });
+    ui.separator();
+    if logs.is_empty() {
+        ui.label(egui::RichText::new("暂无日志").weak());
+        return;
+    }
+    // 外层已经套了一层竖向滚动，这里不再嵌套
     for (level, msg) in logs {
         let color = match level.as_str() {
             "ERROR" => crate::theme::ERR,
@@ -1638,7 +1902,7 @@ fn render_summary(ui: &mut egui::Ui, ctrl: &Option<ControlInfo>) {
 
 /// 图表页：我按 chartdata 画成一张张网格卡片。
 /// line 走 egui_plot，悬浮取值和框选放大都是它自带的；bar 我用带颜色的条画，这样跨版本稳。
-fn render_charts(ui: &mut egui::Ui, charts: &[ChartData]) {
+fn render_charts(ui: &mut egui::Ui, charts: &[ChartData], expanded: Option<usize>, want_expand: &mut Option<usize>) {
     if charts.is_empty() {
         ui.centered_and_justified(|ui| {
             ui.label("暂无图表数据（运行 crc_trend / ping_check 后显示）");
@@ -1647,6 +1911,7 @@ fn render_charts(ui: &mut egui::Ui, charts: &[ChartData]) {
     }
     // 图多的时候我一行放一张，窄屏也看得清
     for (i, c) in charts.iter().enumerate() {
+        let is_expanded = expanded == Some(i);
         ui.push_id(format!("chart_{}_{}", c.key, i), |ui| {
             egui::Frame::none()
                 .fill(ui.visuals().extreme_bg_color)
@@ -1654,13 +1919,24 @@ fn render_charts(ui: &mut egui::Ui, charts: &[ChartData]) {
                 .rounding(egui::Rounding::same(6.0))
                 .inner_margin(egui::Margin::same(10.0))
                 .show(ui, |ui| {
-                    ui.strong(&c.title);
-                    if !c.key.is_empty() {
-                        ui.label(egui::RichText::new(&c.key).small().weak());
-                    }
+                    ui.horizontal(|ui| {
+                        ui.strong(&c.title);
+                        if !c.key.is_empty() {
+                            ui.label(egui::RichText::new(&c.key).small().weak());
+                        }
+                        // 原版卡片右上角那个 ⤢：点一下这张图高度翻倍，看细节
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button(if is_expanded { "⤡" } else { "⤢" })
+                                .on_hover_text(if is_expanded { "还原高度" } else { "放大这张图" })
+                                .clicked() {
+                                *want_expand = Some(i);
+                            }
+                        });
+                    });
                     ui.separator();
+                    let h = if is_expanded { 420.0 } else { 220.0 };
                     match c.kind.as_str() {
-                        "line" => render_line_chart(ui, c),
+                        "line" => render_line_chart(ui, c, h),
                         "bar" => render_bar_chart(ui, c),
                         "notice" => {
                             // 提示卡（历史不够或没数据）我把字居中摆着，不上坐标轴
@@ -1683,7 +1959,7 @@ fn render_charts(ui: &mut egui::Ui, charts: &[ChartData]) {
 }
 
 /// 折线图（ping 的延迟走势、crc 的多接口对比）我用 egui_plot 画，悬浮取值和框选放大它原生就支持。
-fn render_line_chart(ui: &mut egui::Ui, c: &ChartData) {
+fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
     if c.series.is_empty() {
         ui.label("（无数据点）");
         return;
@@ -1698,7 +1974,7 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData) {
         egui::Color32::from_rgb(232, 184, 77),  // 姜黄
     ];
     egui_plot::Plot::new(format!("plot_{}", c.key))
-        .height(220.0)
+        .height(height)
         .legend(egui_plot::Legend::default())
         .x_axis_label(x_label)
         .y_axis_label(y_label)
