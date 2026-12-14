@@ -49,6 +49,38 @@ pub enum BridgeEvent {
     BadLine(String),
     /// 读 stdout 读崩了。
     IoError(String),
+    /// Python 的 stderr 原文（进程退出后我读文件尾巴塞进来）。
+    /// 以前这里是 Stdio::null()，Windows 上一崩全无声，用户只看到"没结果"。
+    Stderr(String),
+}
+
+/// 我把子进程的 stderr 落到 `output/_ui/stderr_<tag>_<时间>.log`。
+/// 拿不到目录或建不了文件就退回 null，绝不因为排障影响主流程。
+fn stderr_log_path(app_dir: &str, tag: &str) -> Option<std::path::PathBuf> {
+    let dir = std::path::Path::new(app_dir).join("output").join("_ui");
+    std::fs::create_dir_all(&dir).ok()?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    // tag 里可能有路径分隔符等，我统一换成下划线，免得文件名非法
+    let safe: String = tag.chars()
+        .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    Some(dir.join(format!("stderr_{}_{}.log", safe, stamp)))
+}
+
+/// 读文件尾部（最多 max_bytes），给界面显示异常栈最后一段。
+fn tail_of(path: &std::path::Path, max_bytes: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = match std::fs::File::open(path) { Ok(f) => f, Err(_) => return String::new() };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if len == 0 { return String::new(); }
+    let start = if len > max_bytes { len - max_bytes } else { 0 };
+    if f.seek(SeekFrom::Start(start)).is_err() { return String::new(); }
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() { return String::new(); }
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 /// 公共的那套我拎出来了：起个线程逐行读子进程的 stdout 解消息，完了 wait 回收，再推进 channel。
@@ -56,6 +88,7 @@ fn spawn_stdout_reader(
     mut child: Child,
     stdout: std::process::ChildStdout,
     tx: Sender<BridgeEvent>,
+    stderr_path: Option<std::path::PathBuf>,
 ) {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -73,6 +106,13 @@ fn spawn_stdout_reader(
             }
         }
         let code = child.wait().map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
+        // 退出先把 stderr 尾巴递上去，再报退出码：界面收到时异常栈已经在日志里了
+        if let Some(p) = stderr_path.as_ref() {
+            let tail = tail_of(p, 8192);
+            if !tail.trim().is_empty() {
+                let _ = tx.send(BridgeEvent::Stderr(tail));
+            }
+        }
         let _ = tx.send(BridgeEvent::Exited(code));
     });
 }
@@ -127,16 +167,22 @@ pub fn run_action(
         cmd.arg(format!("{}={}", k, v));
     }
     cmd.env("PYTHONIOENCODING", "utf-8");
+    cmd.env("PYTHONUTF8", "1"); // 3.7+ 直接把文件系统/标准流都按 UTF-8，别再让 GBK 掺和
+    let err_path = stderr_log_path(app_dir, action);
+    let err_stdio = match err_path.as_ref().and_then(|p| std::fs::File::create(p).ok()) {
+        Some(f) => Stdio::from(f),
+        None => Stdio::null(),
+    };
     cmd.current_dir(app_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(err_stdio);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     let mut child = cmd.spawn().map_err(|e| format!("无法启动桥接命令: {}", e))?;
     let stdout = child.stdout.take().ok_or("桥接命令无 stdout")?;
     let (tx, rx): (Sender<BridgeEvent>, Receiver<BridgeEvent>) = mpsc::channel();
-    spawn_stdout_reader(child, stdout, tx);
+    spawn_stdout_reader(child, stdout, tx, err_path);
     Ok(rx)
 }
 
@@ -165,10 +211,17 @@ impl BridgeSession {
             cmd.arg(format!("{}={}", k, v));
         }
         cmd.env("PYTHONIOENCODING", "utf-8");
+        cmd.env("PYTHONUTF8", "1");
+        // stderr 落盘：Windows 上 import 失败、编码炸、ping 子进程起不来，全在这儿留证
+        let err_path = stderr_log_path(app_dir, tool_id);
+        let err_stdio = match err_path.as_ref().and_then(|p| std::fs::File::create(p).ok()) {
+            Some(f) => Stdio::from(f),
+            None => Stdio::null(),
+        };
         cmd.current_dir(app_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null()); // 日志走 stderr，UI 不需要；排错可改为文件
+            .stderr(err_stdio);
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW); // Win7 不弹控制台黑框
 
@@ -178,7 +231,7 @@ impl BridgeSession {
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or("bridge 子进程无 stdout")?;
         let (tx, rx): (Sender<BridgeEvent>, Receiver<BridgeEvent>) = mpsc::channel();
-        spawn_stdout_reader(child, stdout, tx);
+        spawn_stdout_reader(child, stdout, tx, err_path);
         Ok(Self { stdin, rx })
     }
 

@@ -80,6 +80,145 @@ def _parse_kv(text: str) -> Dict[str, str]:
     return out
 
 
+def _module_status(name: str):
+    """探一个第三方模块到底能不能用。
+
+    这里必须真 import 一次：find_spec 查得到文件却查不出 DLL 加载失败，
+    Windows 上 numpy/matplotlib 缺 VC 运行时就是这种"装了但 import 就炸"。
+    """
+    try:
+        import importlib
+        mod = importlib.import_module(name)
+        ver = str(getattr(mod, "__version__", "") or "")
+        if not ver:
+            try:
+                import importlib.metadata as _md
+                ver = _md.version(name)
+            except Exception:
+                ver = "?"
+        return True, ver
+    except Exception as exc:  # 含 ImportError / OSError(DLL)
+        detail = str(exc).strip() or "导入失败"
+        return False, "%s: %s" % (type(exc).__name__, detail[:160])
+
+
+def _probe_system_ping():
+    """真打一包 127.0.0.1，确认系统 ping 在这台机器上叫得动。
+
+    只看命令存在不够：安全软件拦 ICMP、PATH 里是别的 ping，
+    都会表现成"任务跑完一行结果都没有"。
+    """
+    import subprocess
+    import sys
+    if sys.platform.startswith("win"):
+        cmd = ["ping", "-n", "1", "-w", "1500", "127.0.0.1"]
+    else:
+        cmd = ["ping", "-c", "1", "-W", "2", "127.0.0.1"]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              timeout=8, creationflags=flags)
+    except FileNotFoundError:
+        return False, "找不到 ping 命令（PATH 里没有）"
+    except Exception as exc:
+        return False, "%s: %s" % (type(exc).__name__, str(exc)[:160])
+    raw = proc.stdout or b""
+    text = ""
+    for enc in ("utf-8", "gbk", "latin-1"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    got = "TTL=" in text.upper()
+    if got:
+        return True, "127.0.0.1 有回包"
+    first = ""
+    for line in text.splitlines():
+        if line.strip():
+            first = line.strip()[:120]
+            break
+    return False, "无回包（退出码 %s）%s" % (proc.returncode, ("｜" + first) if first else "")
+
+
+def _self_check_report() -> str:
+    """给界面出的一份体检报告：环境、依赖、文件、能力，一个屏能看完。
+
+    用户那边"点了没结果"时，这张表能直接分出是缺包、缺文件还是环境拦了 ping，
+    不用再靠猜。
+    """
+    import os
+    import platform
+    import sys
+
+    lines = []
+    lines.append("=== 环境 ===")
+    bits = 64 if sys.maxsize > 2 ** 32 else 32
+    lines.append("Python: %s (%d 位)" % (sys.version.split()[0], bits))
+    lines.append("解释器: %s" % sys.executable)
+    lines.append("程序目录: %s" % BASE_DIR)
+    lines.append("工作目录: %s" % os.getcwd())
+    lines.append("系统: %s" % platform.platform())
+    try:
+        lines.append("标准输出编码: %s" % (getattr(sys.stdout, "encoding", "") or "?"))
+        lines.append("文件系统编码: %s" % sys.getfilesystemencoding())
+    except Exception:
+        pass
+
+    lines.append("")
+    lines.append("=== 依赖 ===")
+    need = [
+        ("pandas", True), ("openpyxl", True), ("matplotlib", True),
+        ("numpy", True), ("pythonping", False), ("requests", False),
+    ]
+    missing = []
+    for name, required in need:
+        ok, info = _module_status(name)
+        mark = "OK" if ok else ("缺失" if required else "未装（可选）")
+        lines.append("%-12s %-4s %s" % (name, mark, info))
+        if not ok and required:
+            missing.append(name)
+
+    lines.append("")
+    lines.append("=== 文件 ===")
+    for rel in ("main.py", "core", "infra", "tools"):
+        p = BASE_DIR / rel
+        lines.append("%-10s %s" % (rel, "OK" if p.exists() else "缺失！"))
+    try:
+        tool_files = [x.name for x in (BASE_DIR / "tools").glob("*.py") if not x.name.startswith("_")]
+        lines.append("工具脚本: %d 个" % len(tool_files))
+    except Exception as exc:
+        lines.append("工具脚本: 列举失败 %s" % exc)
+
+    lines.append("")
+    lines.append("=== 能力 ===")
+    ok, info = _probe_system_ping()
+    lines.append("系统 ping: %s %s" % ("OK" if ok else "不可用", info))
+
+    try:
+        probe_dir = BASE_DIR / "output" / "_ui"
+        probe_dir.mkdir(parents=True, exist_ok=True)
+        probe = probe_dir / ".write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        lines.append("输出目录可写: OK (%s)" % probe_dir)
+    except Exception as exc:
+        lines.append("输出目录可写: 失败 %s: %s" % (type(exc).__name__, exc))
+
+    lines.append("")
+    lines.append("=== 结论 ===")
+    if missing:
+        lines.append("缺少必需依赖：%s" % "、".join(missing))
+        lines.append("处理：在该 Python 下执行  pip install -r requirements.txt")
+    else:
+        lines.append("必需依赖齐全。")
+    if not ok:
+        lines.append("系统 ping 不可用：检查 PATH、安全软件是否拦截 ICMP。")
+    if not missing and ok:
+        lines.append("环境看起来没问题；若仍无结果，请把这份报告和日志页一起反馈。")
+    return "\n".join(lines)
+
+
 def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
     """我统一步调：成功失败都返回 {ok, data}，异常我兜住转成 ok=False，不让 Rust 那边收到崩掉的请求。"""
     try:
@@ -347,6 +486,9 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
                 rows = []
             saved = export_rows(rows, cols, path)
             return {"ok": True, "data": {"path": str(saved)}}
+
+        if action == "self_check":
+            return {"ok": True, "data": {"text": _self_check_report()}}
 
         return {"ok": False, "error": "未知 action：%s" % action}
     except Exception as exc:
