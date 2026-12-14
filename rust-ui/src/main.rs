@@ -4,6 +4,8 @@
 mod app;
 #[cfg(windows)]
 mod icons;
+#[cfg(windows)]
+mod theme;
 
 fn main() {
     #[cfg(windows)]

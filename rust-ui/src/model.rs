@@ -409,6 +409,16 @@ mod tests {
     }
 
     #[test]
+    fn ascii_escaped_protocol_line_round_trips_chinese() {
+        // 协议线 ensure_ascii 转义（修 Windows GBK 乱码）：\uXXXX 须还原为中文
+        let line = r#"{"type":"log","payload":{"level":"INFO","msg":"任务开始：演示"}}"#;
+        let escaped = line.replace("任务开始：演示", "\\u4efb\\u52a1\\u5f00\\u59cb\\uff1a\\u6f14\\u793a");
+        assert!(escaped.is_ascii(), "协议线应为纯 ASCII");
+        let msg = parse_line(&escaped).unwrap();
+        assert_eq!(msg.payload.get("msg").unwrap().as_str().unwrap(), "任务开始：演示");
+    }
+
+    #[test]
     fn bad_lines_are_errors() {
         assert!(parse_line("").is_err());
         assert!(parse_line("not json").is_err());

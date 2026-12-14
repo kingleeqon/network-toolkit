@@ -199,6 +199,11 @@ pub fn draw(p: &egui::Painter, icon: Icon, rect: egui::Rect, color: egui::Color3
 
 /// 图标 + 文字按钮（运行时绘制，无图片资源）。
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, text: &str) -> bool {
+    icon_button_ex(ui, icon, text, false)
+}
+
+/// primary=true 时用琥珀实底（主操作按钮，如「运行」）。
+pub fn icon_button_ex(ui: &mut egui::Ui, icon: Icon, text: &str, primary: bool) -> bool {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER);
     let icon_size = 15.0;
@@ -207,18 +212,31 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, text: &str) -> bool {
     let w = pad.x * 2.0 + icon_size + 5.0 + galley.size().x;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
     let v = ui.style().interact(&resp);
-    ui.painter().rect(rect.expand(v.expansion), v.rounding, v.weak_bg_fill, v.bg_stroke);
-    let col = v.fg_stroke.color;
+    let (bg, fg, stroke) = if primary {
+        let accent = if ui.visuals().dark_mode {
+            egui::Color32::from_rgb(240, 164, 92)
+        } else {
+            egui::Color32::from_rgb(186, 112, 38)
+        };
+        (accent, if ui.visuals().dark_mode {
+            egui::Color32::from_rgb(32, 24, 12)
+        } else {
+            egui::Color32::WHITE
+        }, egui::Stroke::NONE)
+    } else {
+        (v.weak_bg_fill, v.fg_stroke.color, v.bg_stroke)
+    };
+    ui.painter().rect(rect.expand(v.expansion), v.rounding, bg, stroke);
     let ir = egui::Rect::from_min_size(
         egui::pos2(rect.left() + pad.x, rect.center().y - icon_size / 2.0),
         egui::vec2(icon_size, icon_size),
     );
-    draw(ui.painter(), icon, ir, col);
+    draw(ui.painter(), icon, ir, fg);
     let gal = galley;
     ui.painter().galley(
         egui::pos2(ir.right() + 5.0, rect.center().y - gal.size().y / 2.0),
         gal,
-        col,
+        fg,
     );
     resp.clicked()
 }
