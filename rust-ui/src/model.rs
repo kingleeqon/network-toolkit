@@ -3,6 +3,7 @@
 //! 跑的是 Rust 1.77.2 加 Win7，所以 1.78 以后的特性我一个没用。
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashMap;
 
 // ---------- 工具清单 ----------
 
@@ -110,6 +111,58 @@ impl ParamSpec {
             other => other.to_string(),
         }).collect()
     }
+
+    /// 运行前校验一个参数值，对齐原 Python 的 form_builder.validate()。
+    /// 我把规则放这儿而不是界面里，好让 Linux 单测也能覆盖——之前校验逻辑
+    /// 埋在 Windows-only 的 app.rs 里，根本没法自动测。
+    /// 返回 Some(错误文案) 表示不通过，None 表示 OK。
+    pub fn validate_value(&self, raw: &str) -> Option<String> {
+        let val = raw.trim();
+        if self.kind == "bool" { return None; }
+        if self.required && val.is_empty() {
+            return Some(format!("「{}」为必填项", self.label));
+        }
+        if self.kind == "int" && !val.is_empty() {
+            match val.parse::<f64>() {
+                Ok(n) => {
+                    if let Some(min) = self.min {
+                        if n < min { return Some(format!("「{}」不能小于 {}", self.label, min as i64)); }
+                    }
+                    if let Some(max) = self.max {
+                        if n > max { return Some(format!("「{}」不能大于 {}", self.label, max as i64)); }
+                    }
+                }
+                Err(_) => return Some(format!("「{}」必须为整数", self.label)),
+            }
+        }
+        // 文件/清单填了却不存在，本地就拦；目录类原 Python 不校验，保持一致
+        if (self.kind == "file" || self.kind == "device_list") && !val.is_empty()
+            && !std::path::Path::new(val).exists() {
+            return Some(format!("「{}」文件不存在：{}", self.label, val));
+        }
+        None
+    }
+
+    /// 我按 Python form_builder 的口径解析 enabled_when：
+    /// {"控制参数key": [允许的值...]}，所有条件都满足才启用。
+    /// 抽到这儿是为了能单测——之前埋在 app.rs 里，结构写错了都发现不了。
+    pub fn enabled_by(&self, values: &HashMap<String, String>) -> bool {
+        let cond = match &self.enabled_when { Some(c) => c, None => return true };
+        let obj = match cond.as_object() { Some(o) => o, None => return true };
+        for (ctrl_key, allowed) in obj {
+            let cur = values.get(ctrl_key).map(|s| s.as_str()).unwrap_or("");
+            let ok = match allowed {
+                Value::Array(arr) => arr.iter().any(|a| {
+                    let s = match a { Value::String(x) => x.clone(), other => other.to_string() };
+                    s == cur
+                }),
+                Value::String(s) => s == cur,
+                other => other.to_string() == cur,
+            };
+            if !ok { return false; }
+        }
+        true
+    }
 }
 
 // ---------- 消息流：bridge stdout 一行一条 JSON ----------
@@ -175,6 +228,24 @@ pub struct ResultInfo {
     #[serde(default)] pub status: String,
     #[serde(default)] pub fail_reason: String,
     #[serde(default)] pub row: Vec<Value>,
+}
+
+// ---------- error / done：这两条我以前漏了，出错界面一片死寂就是这个原因 ----------
+
+/// 工具的全局错误（文件不存在、清单读不了那种）。以前 drain_events 不认它，
+/// 用户点了运行啥也看不到，我把它补上，弹出来还写进日志。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ErrorInfo {
+    #[serde(default)] pub code: String,
+    #[serde(default)] pub msg: String,
+    #[serde(default)] pub detail: String,
+}
+
+/// done 消息带的 summary。control 终态里也有 stats，但 done 的 summary 更全，
+/// 我留着给汇总页用，顺便在 KPI 上兜底。
+#[derive(Debug, Clone, Deserialize)]
+pub struct DoneInfo {
+    #[serde(default)] pub summary: Stats,
 }
 
 // ---------- 图表数据：Python 那边从 Figure/raw 里提好送过来的 ----------
@@ -304,6 +375,14 @@ impl RawMessage {
         if self.msg_type != "result" { return None; }
         serde_json::from_value(self.payload.clone()).ok()
     }
+    pub fn as_error(&self) -> Option<ErrorInfo> {
+        if self.msg_type != "error" { return None; }
+        serde_json::from_value(self.payload.clone()).ok()
+    }
+    pub fn as_done(&self) -> Option<DoneInfo> {
+        if self.msg_type != "done" { return None; }
+        serde_json::from_value(self.payload.clone()).ok()
+    }
     pub fn as_chart(&self) -> Option<ChartPayload> {
         if self.msg_type != "chart" { return None; }
         serde_json::from_value(self.payload.clone()).ok()
@@ -423,6 +502,76 @@ mod tests {
     fn bad_lines_are_errors() {
         assert!(parse_line("").is_err());
         assert!(parse_line("not json").is_err());
+    }
+
+    #[test]
+    fn validate_value_required_int_and_file() {
+        // 必填空值要拦住——用户点了运行没反应，很多时候就是必填项空着
+        let required: ParamSpec = serde_json::from_str(
+            r#"{"key":"devices","label":"设备清单","type":"device_list","required":true}"#).unwrap();
+        assert!(required.validate_value("").unwrap().contains("必填"));
+        assert!(required.validate_value("/no/such/file.xlsx").unwrap().contains("不存在"));
+        assert!(required.validate_value("/etc/hosts").is_none());
+
+        let intp: ParamSpec = serde_json::from_str(
+            r#"{"key":"n","label":"并发数","type":"int","min":1,"max":50,"required":false}"#).unwrap();
+        assert!(intp.validate_value("").is_none(), "非必填整数留空放行");
+        assert!(intp.validate_value("abc").unwrap().contains("整数"));
+        assert!(intp.validate_value("0").unwrap().contains("不能小于"));
+        assert!(intp.validate_value("99").unwrap().contains("不能大于"));
+        assert!(intp.validate_value("10").is_none());
+
+        let boolp: ParamSpec = serde_json::from_str(
+            r#"{"key":"b","label":"开关","type":"bool","required":true,"default":false}"#).unwrap();
+        assert!(boolp.validate_value("false").is_none(), "bool 不参与必填校验");
+    }
+
+    #[test]
+    fn enabled_when_matches_python_rule() {
+        // ping_check 的真实结构：{"target_mode": ["单主机"]}。这里锁住联动口径。
+        let single: ParamSpec = serde_json::from_str(
+            r#"{"key":"single_target","label":"主机或IP","type":"text",
+                "enabled_when":{"target_mode":["单主机"]}}"#).unwrap();
+        let multi: ParamSpec = serde_json::from_str(
+            r#"{"key":"multi_targets","label":"主机列表","type":"text",
+                "enabled_when":{"target_mode":["多主机"]}}"#).unwrap();
+
+        let mut vals = HashMap::new();
+        vals.insert("target_mode".into(), "单主机".into());
+        assert!(single.enabled_by(&vals), "单主机模式下主机输入框应启用");
+        assert!(!multi.enabled_by(&vals), "单主机模式下多主机列表应置灰");
+
+        vals.insert("target_mode".into(), "多主机".into());
+        assert!(!single.enabled_by(&vals), "多主机模式下单主机输入框应置灰");
+        assert!(multi.enabled_by(&vals), "多主机模式下主机列表应启用");
+
+        // 多个条件同时成立才启用
+        let two: ParamSpec = serde_json::from_str(
+            r#"{"key":"x","label":"X","type":"text",
+                "enabled_when":{"a":["1","2"],"b":["yes"]}}"#).unwrap();
+        let mut v2 = HashMap::new();
+        v2.insert("a".into(), "2".into());
+        v2.insert("b".into(), "yes".into());
+        assert!(two.enabled_by(&v2));
+        v2.insert("b".into(), "no".into());
+        assert!(!two.enabled_by(&v2));
+    }
+
+    #[test]
+    fn parse_error_and_done_messages() {
+        // 这两种消息以前被界面整个吞掉，用户点了运行啥也看不到，我加测试锁住
+        let err = parse_line(r#"{"type":"error","payload":{"code":"BATCH_ERROR","msg":"任务执行失败：文件不存在","detail":"FileNotFoundError: x"}}"#).unwrap();
+        let e = err.as_error().unwrap();
+        assert_eq!(e.code, "BATCH_ERROR");
+        assert!(e.msg.contains("文件不存在"));
+        assert_eq!(e.detail, "FileNotFoundError: x");
+
+        let done = parse_line(r#"{"type":"done","payload":{"summary":{"total":8,"success":6,"fail":2}}}"#).unwrap();
+        assert!(done.as_error().is_none(), "done 不能被当成 error");
+        let d = done.as_done().unwrap();
+        assert_eq!(d.summary.total, 8);
+        assert_eq!(d.summary.success, 6);
+        assert_eq!(d.summary.fail, 2);
     }
 
     #[test]

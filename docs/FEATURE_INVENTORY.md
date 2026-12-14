@@ -20,7 +20,7 @@
 | F3 | 工具 id 冲突自动重命名 | `core/registry.py` | ✅ 保留 | [x] |
 | F4 | 分类排序（CATEGORY_ORDER） | `core/registry.py` | Rust 按 category 渲染左侧树 | [x] |
 | F5 | 任务引擎：Worker 线程 + Queue + 状态机 | `core/task_engine.py` | ✅ 保留；Rust 起子进程消费消息 | [x] |
-| F6 | 7 种消息类型 | `core/message.py` | Rust 按 type 分发到 UI | [x] |
+| F6 | 8 种消息类型（log/progress/result/chart/hostscan/error/done/control） | `core/message.py` | Rust 按 type 分发到 UI；error 弹窗、done 兜底 KPI 已补齐，不再静默吞消息 | [x] |
 | F7 | 取消任务（cancel_event） | `core/task_engine.py` | Rust 取消按钮 → Python 子进程 | [x] |
 | F8 | 异常隔离 + 失败原因归类 | `core/errors.py` | ✅ 保留 | [x] |
 | F9 | 并发执行 run_parallel | `core/task_context.py` | ✅ 保留 | [x] |
@@ -45,8 +45,8 @@
 | U2 | 左侧工具树 | `main_window.py` | 读 manifest 按分类渲染 | [x] |
 | U3 | Schema 驱动参数表单 | `form_builder.py` (653行) | 按 ParamSpec.type 渲染 8 种控件 | [x] |
 | U4 | 参数类型：text/password/int/bool/choice/file/dir/device_list | `form_builder.py` | 逐类型复刻 | [x] |
-| U5 | 表单高级特性：ToolTip、双列自适应、span 跨列、multiline、enabled_when 联动置灰、options_provider 动态选项 | `form_builder.py` | ToolTip=help 文案；enabled_when/multiline 复刻；动态选项经 `param_options` action 后台拉取（下拉显示 label、提交 value，⟳ 重拉对齐 refresh_dynamic_options）；span 以 egui Grid 两列等价实现 | [x] |
-| U6 | 结果表：排序/筛选/导出 | `result_view.py` (505行) | 表格 + 导出 | [x] |
+| U5 | 表单高级特性：ToolTip、双列自适应、span 跨列、multiline、enabled_when 联动置灰、options_provider 动态选项 | `form_builder.py` | ToolTip=help 文案；enabled_when 按 `{"控制key":[值列表]}` 原结构实现联动置灰（已单测）；multiline 复刻；动态选项经 `param_options` action 后台拉取（下拉显示 label、提交 value，⟳ 重拉对齐 refresh_dynamic_options）；span 以 egui Grid 两列等价实现 | [x] |
+| U6 | 结果表：排序/筛选/导出 | `result_view.py` (505行) | 表格 + 状态分段筛选(全部/成功/失败) + 关键字查找 + 导出 CSV/Excel + 字号百分比 + 打开结果目录 | [x] |
 | U7 | 失败行语义色（跟随主题） | `result_view.py` | 按 status 着色 | [x] |
 | U8 | KPI 条（总数/成功/失败/耗时） | `main_window.py` | 顶部卡片 | [x] |
 | U9 | 运行日志面板（等级配色） | `log_view.py` | 消费 log 消息 | [x] |
@@ -120,3 +120,22 @@
 - 跨进程契约：6 项
 
 **总计约 61 个功能点 + 70+ 参数字段。Rust UI 完成一项，把对应 `[ ]` 改为 `[x]`。**
+
+---
+
+## 补测与修复记录（Win 环境回归，第二轮）
+
+用户反馈"很多功能测试不出结果、省去了便捷操作"，逐项对照原 Python UI 后补齐：
+
+| # | 问题 | 根因 | 修复 |
+|---|---|---|---|
+| R1 | 点运行无反应、错误看不见 | Python 的 `error`/`done` 消息在 Rust `drain_events` 里被整个吞掉 | 补 `as_error`/`as_done` 解析：error 弹窗+日志，done 兜底 KPI；control=FAILED 且无 error 时也弹窗。加单测锁死 |
+| R2 | 文件/清单只能手打路径 | 省去了原 `form_builder` 的"选择…"按钮 | 自绘 egui 文件/目录选择器（不引 rfd，守 Win7 兼容）；std::fs 列目录、进子目录、回填 |
+| R3 | 路径填错也没提示 | 运行前无校验 | 把校验规则做成 `ParamSpec::validate_value`（跨平台可单测）：必填/整数范围/文件存在；填错本地就弹"参数有误" |
+| R4 | 设备清单不回显台数 | 省去了 `refresh_device_count` | 新增 `device_list_preview` bridge action + 表单下方"已加载 N 台/提示"回显 |
+| R5 | 输入模式切换不置灰无关输入框 | `enabled_when` 结构读错（当成 `{key/op/value}`，实际是 `{控制key:[值列表]}`） | 按原结构重写并抽成 `ParamSpec::enabled_by`（单测覆盖 ping 联动） |
+| R6 | wip 工具点了完全不跑 | `start_run` 硬拦 wip | 保留提示徽标但允许运行——bridge 实测这些工具都能出结果 |
+| R7 | 结果表缺便捷操作 | 只做了关键字筛选+CSV 导出 | 补状态分段筛选、导出 Excel、打开结果目录、字号百分比显示 |
+| R8 | 全局字号/全屏/搜索缺失 | 未复刻 | 顶栏补 A+/A-（ctx zoom）+ 全屏切换；侧栏补工具搜索框 |
+
+**本轮验证**：Rust 单测 11 项全过（含 error/done、validate、enabled_when 新增用例）；14 个工具在 GBK 编码下 bridge 端到端全通过、消息流完整；Windows 交叉编译 release 成功、无 UCRT/Vulkan 依赖；Xvfb 真渲染确认中文无乱码、新控件到位。
