@@ -356,6 +356,8 @@ _MANAGE_ACTIONS = {
     "history_list", "history_load", "export_result", "param_options",
     # 文件选择器和结果目录那几个便捷操作（Rust UI 侧用）
     "device_list_preview", "list_output_files", "open_output_dir",
+    # 参数区右侧的历史结果列表 + 双击载入
+    "tool_list_files", "tool_load_file", "open_path",
 }
 
 
