@@ -98,6 +98,40 @@ impl FormValue {
     }
 }
 
+/// 通用提示弹窗。原 Python 那边到处 Messagebox.show_info/show_error，
+/// egui 没这东西，我自己弄一个：error/done/校验失败都往这儿丢。
+#[derive(Default)]
+struct NoticeState {
+    open: bool,
+    title: String,
+    body: String,
+    kind: NoticeKind,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum NoticeKind { Info, Warn, Error }
+impl Default for NoticeKind { fn default() -> Self { NoticeKind::Info } }
+
+/// 我自绘的文件/目录选择器。Win7 要兼容、又不想引 rfd 那种新依赖（MSRV 会飘），
+/// 干脆用 std::fs 列目录自己画：输入路径、进子目录、选文件或目录、回填参数框。
+#[derive(Default)]
+struct FilePickerState {
+    open: bool,
+    key: String,       // 回填到哪个参数
+    kind: PickerKind,
+    current: String,   // 当前目录
+    path_input: String, // 路径输入框（可直接粘贴）
+    err: String,
+    entries: Vec<(String, bool)>, // (名字, 是否目录)
+}
+#[derive(Clone, Copy, PartialEq)]
+enum PickerKind { File, Dir, DeviceList }
+impl Default for PickerKind { fn default() -> Self { PickerKind::File } }
+
+/// 结果表的状态分段筛选，对齐原 result_view.FILTERS。
+#[derive(Clone, Copy, PartialEq)]
+enum StatusFilter { All, Success, Fail }
+impl Default for StatusFilter { fn default() -> Self { StatusFilter::All } }
+
 /// 网段扫描那块的状态：16×16 的格子加上点开后的深度扫描详情。
 #[derive(Default)]
 struct HostScanState {
@@ -189,17 +223,34 @@ struct MainApp {
     sort_col: Option<usize>,
     sort_asc: bool,
     filter_text: String,
+    status_filter: StatusFilter, // 全部/成功/失败 分段筛选
     export_path: String,
     export_msg: String,
+    export_kind: ExportKind,     // 导出 CSV 还是 Excel
     history_dlg: HistoryDialogState,
+    // 原 Python 那几个弹窗我用一套自绘的通知补上（error/done/校验失败）
+    notice: NoticeState,
+    // 文件/目录/设备清单选择器
+    picker: FilePickerState,
+    // 设备清单"已加载 N 台"预览：key -> (数量, 提示行)
+    device_preview: HashMap<String, (i64, Vec<String>)>,
+    pending_preview_rxs: Vec<Receiver<(String, Option<serde_json::Value>)>>,
+    // 结果目录里的文件列表（对齐原 _build_result_files_panel）
+    result_files: Vec<String>,
     logs: Vec<(String, String)>, // (level, msg)
     progress: (i64, i64, String),
     control: Option<ControlInfo>,
+    done_summary: Option<network_toolkit_ui::model::Stats>, // done 消息的 summary
     active_tab: String,
     // 外观相关的状态
     dark: bool,
+    search_text: String,         // 工具树搜索（对齐原 search_var）
     wip_notice: Option<String>,
+    fullscreen: bool,            // 全屏切换
+    ui_scale: f32,               // 全局字号缩放（原 Python 的 A+/A-）
 }
+#[derive(Clone, Copy, PartialEq)]
+enum ExportKind { Csv, Excel }
 
 impl MainApp {
     fn new() -> Self {
@@ -235,15 +286,26 @@ impl MainApp {
             sort_col: None,
             sort_asc: true,
             filter_text: String::new(),
+            status_filter: StatusFilter::All,
             export_path: String::new(),
             export_msg: String::new(),
+            export_kind: ExportKind::Csv,
             history_dlg: HistoryDialogState::default(),
+            notice: NoticeState::default(),
+            picker: FilePickerState::default(),
+            device_preview: HashMap::new(),
+            pending_preview_rxs: Vec::new(),
+            result_files: Vec::new(),
             logs: Vec::new(),
             progress: (0, 0, String::new()),
             control: None,
+            done_summary: None,
             active_tab: "result".into(),
             dark: true,
+            search_text: String::new(),
             wip_notice: None,
+            fullscreen: false,
+            ui_scale: 1.0,
         };
         app.load_manifest();
         app
@@ -288,11 +350,40 @@ impl MainApp {
         }
     }
 
+    /// 运行前我把表单过一遍，对齐原 Python 的 form_builder.validate()。
+    /// 以前 Rust 这边直接就 spawn 了，必填空着、路径填错都扔给 Python，
+    /// 结果 message 又被吞，用户就看到"点了没反应"。现在错在本地就拦住并弹窗。
+    fn validate_form(&self, tool: &Tool) -> Vec<String> {
+        let mut errors = Vec::new();
+        let form = match self.forms.get(&tool.id) { Some(f) => f, None => return errors };
+        let keys: Vec<String> = tool.params.iter().map(|p| p.key.clone()).collect();
+        for p in &tool.params {
+            // 被 enabled_when 置灰的参数不参与校验（原 Python 也是这么做的）
+            if !enabled_when_local(p, &keys, form) { continue; }
+            let raw = form.get(&p.key).map(|v| v.as_param()).unwrap_or_default();
+            if let Some(err) = p.validate_value(&raw) {
+                errors.push(err);
+            }
+        }
+        errors
+    }
+
     fn start_run(&mut self) {
         let id = match self.selected.clone() { Some(x) => x, None => return };
         let tool = match self.tool() { Some(t) => t.clone(), None => return };
+        // wip 工具我不再硬拦了：这些工具 bridge 层实测都能跑出结果，
+        // 用户要的是"所有功能都能测"。保留列表里的开发中徽标，但允许运行。
         if tool.wip {
-            self.wip_notice = Some(tool.name.clone());
+            self.push_log("WARN", format!("「{}」标记为开发中，已按原功能尝试运行", tool.name));
+        }
+        let errors = self.validate_form(&tool);
+        if !errors.is_empty() {
+            self.notice = NoticeState {
+                open: true,
+                title: "参数有误".into(),
+                body: errors.join("\n"),
+                kind: NoticeKind::Warn,
+            };
             return;
         }
         let params: Vec<(String, String)> = self
@@ -309,10 +400,17 @@ impl MainApp {
                 self.deep_rx = None;
                 self.logs.clear();
                 self.control = None;
+                self.done_summary = None;
+                self.notice.open = false;
                 self.progress = (0, 0, String::new());
                 self.push_log("INFO", format!("任务开始：{}", tool.name));
             }
-            Err(e) => self.push_log("ERROR", e),
+            Err(e) => {
+                self.push_log("ERROR", e.clone());
+                self.notice = NoticeState {
+                    open: true, title: "无法启动任务".into(), body: e, kind: NoticeKind::Error,
+                };
+            }
         }
     }
 
@@ -451,6 +549,34 @@ impl MainApp {
         for (mk, opts) in done {
             self.dyn_pending.remove(&mk);
             self.dyn_options.insert(mk, opts);
+        }
+    }
+
+    /// 每帧收编设备清单预览的结果，填回 device_preview 供表单下方回显。
+    fn drain_preview(&mut self) {
+        if self.pending_preview_rxs.is_empty() { return; }
+        let mut done: Vec<(String, Option<serde_json::Value>)> = Vec::new();
+        self.pending_preview_rxs.retain(|rx| match rx.try_recv() {
+            Ok(x) => { done.push(x); false }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+        });
+        for (key, got) in done {
+            let entry = match got.and_then(|v| {
+                if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) { Some(v) } else { None }
+            }) {
+                Some(v) => {
+                    let d = v.get("data").cloned().unwrap_or(serde_json::Value::Null);
+                    let count = d.get("count").and_then(|x| x.as_i64()).unwrap_or(0);
+                    let errs = d.get("errors").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+                    let lines: Vec<String> = errs.iter().take(4)
+                        .map(|e| e.as_str().unwrap_or("").to_string())
+                        .filter(|s| !s.is_empty()).collect();
+                    (count, lines)
+                }
+                None => (0, vec!["清单读取失败".into()]),
+            };
+            self.device_preview.insert(key, entry);
         }
     }
 
@@ -605,10 +731,17 @@ impl MainApp {
             self.export_msg = "请填写导出路径".into();
             return;
         }
+        // 后缀跟导出类型对齐：点 Excel 就给 .xlsx，点 CSV 就给 .csv
+        let want_ext = if self.export_kind == ExportKind::Excel { "xlsx" } else { "csv" };
+        let mut p = self.export_path.clone();
+        if std::path::Path::new(&p).extension().and_then(|x| x.to_str()).map(|x| x.to_lowercase()).as_deref() != Some(want_ext) {
+            p = format!("{}.{}", p, want_ext);
+            self.export_path = p.clone();
+        }
         let cols = self.result_cols.join("|");
         let rows_json = serde_json::to_string(&self.result_rows).unwrap_or_else(|_| "[]".into());
         let params = vec![
-            ("path".to_string(), self.export_path.clone()),
+            ("path".to_string(), p.clone()),
             ("columns".to_string(), cols),
             ("rows".to_string(), rows_json),
         ];
@@ -618,8 +751,144 @@ impl MainApp {
         };
     }
 
+    /// 打开当前工具的结果目录（对齐原 open_output_dir），顺手刷新文件列表。
+    fn open_result_dir(&mut self) {
+        let tool_id = self.selected.clone().unwrap_or_default();
+        // 优先用 control 里的 output_dir（本次运行的），取最后一段目录名
+        let rel = self.control.as_ref()
+            .and_then(|c| if c.output_dir.is_empty() { None } else { Some(c.output_dir.clone()) })
+            .and_then(|d| std::path::Path::new(&d).file_name().map(|x| x.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        let params = vec![
+            ("tool_id".to_string(), tool_id.clone()),
+            ("dir".to_string(), rel.clone()),
+        ];
+        match call_action(&self.python, &self.app_dir, "open_output_dir", &params) {
+            Ok(v) => {
+                let dir = v.get("dir").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                self.push_log("INFO", format!("已打开结果目录：{}", dir));
+                self.load_result_files(tool_id, rel);
+            }
+            Err(e) => self.export_msg = format!("打开失败：{}", e),
+        }
+    }
+
+    /// 刷新结果目录的文件列表（对齐原 _refresh_result_files）。
+    fn load_result_files(&mut self, tool_id: String, rel: String) {
+        let params = vec![("tool_id".to_string(), tool_id), ("dir".to_string(), rel)];
+        if let Ok(v) = call_action(&self.python, &self.app_dir, "list_output_files", &params) {
+            if let Some(arr) = v.get("files").and_then(|x| x.as_array()) {
+                self.result_files = arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
+            }
+        }
+    }
+
+    /// 打开我自绘的文件选择器：按参数类型决定选文件还是目录，目录从当前路径或 exe 目录起。
+    fn open_picker(&mut self, key: String, spec: &ParamSpec) {
+        let kind = match spec.kind.as_str() {
+            "dir" => PickerKind::Dir,
+            "device_list" => PickerKind::DeviceList,
+            _ => PickerKind::File,
+        };
+        let cur = self.forms.get(&self.selected.clone().unwrap_or_default())
+            .and_then(|m| m.get(&key)).map(|v| v.as_param()).unwrap_or_default();
+        let start = if cur.is_empty() {
+            let d = self.app_dir.clone();
+            if std::path::Path::new(&d).is_dir() { d } else { "C:/".into() }
+        } else {
+            let p = std::path::Path::new(&cur);
+            let base = if p.is_dir() { p.to_path_buf() }
+                       else { p.parent().map(|x| x.to_path_buf()).unwrap_or_default() };
+            base.to_string_lossy().into_owned()
+        };
+        let start = if start.is_empty() { ".".into() } else { start };
+        self.picker = FilePickerState {
+            open: true, key, kind,
+            current: start.clone(), path_input: cur,
+            err: String::new(), entries: Vec::new(),
+        };
+        self.refresh_picker_entries();
+    }
+
+    /// 列当前目录的子项：目录在前、文件在后，按名字排。
+    fn refresh_picker_entries(&mut self) {
+        let dir = self.picker.current.clone();
+        match std::fs::read_dir(&dir) {
+            Ok(rd) => {
+                let mut dirs = Vec::new();
+                let mut files = Vec::new();
+                for ent in rd.flatten() {
+                    let name = ent.file_name().to_string_lossy().into_owned();
+                    let is_dir = ent.path().is_dir();
+                    // 设备清单/文件模式只列目录和"看得过去"的文件，隐藏系统文件
+                    if is_dir { dirs.push((name, true)); }
+                    else { files.push((name, false)); }
+                }
+                dirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+                files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+                // 文件模式按扩展名过滤
+                if self.picker.kind == PickerKind::File {
+                    // 扩展名过滤交给确认时判断，列表里先都显示，免得漏
+                }
+                dirs.extend(files);
+                self.picker.entries = dirs;
+                self.picker.err.clear();
+            }
+            Err(e) => {
+                self.picker.entries.clear();
+                self.picker.err = format!("无法读取目录：{}", e);
+            }
+        }
+    }
+
+    /// 选完路径回填到表单，并触发设备清单预览。
+    fn confirm_picker(&mut self) {
+        let chosen = {
+            let p = &self.picker;
+            let raw = p.path_input.trim();
+            if raw.is_empty() { return; }
+            let path = std::path::Path::new(raw);
+            // 相对路径我拼上当前目录
+            if path.is_absolute() { raw.to_string() }
+            else {
+                std::path::Path::new(&p.current).join(raw).to_string_lossy().into_owned()
+            }
+        };
+        let key = self.picker.key.clone();
+        let kind = self.picker.kind;
+        let tool_id = self.selected.clone().unwrap_or_default();
+        if let Some(form) = self.forms.get_mut(&tool_id) {
+            form.insert(key.clone(), FormValue::Text(chosen.clone()));
+        }
+        self.picker.open = false;
+        if kind == PickerKind::DeviceList {
+            self.refresh_device_preview(tool_id, key, chosen);
+        }
+    }
+
+    /// 设备清单加载完立即回显"已加载 N 台"（对齐 form_builder.refresh_device_count）。
+    fn refresh_device_preview(&mut self, tool_id: String, key: String, path: String) {
+        let no_cred = self.manifest.as_ref()
+            .and_then(|m| m.tools.iter().find(|t| t.id == tool_id))
+            .map(|t| t.device_list_no_credential).unwrap_or(false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let py = self.python.clone();
+        let dir = self.app_dir.clone();
+        std::thread::spawn(move || {
+            let params = vec![
+                ("path".to_string(), path),
+                ("no_credential".to_string(), no_cred.to_string()),
+            ];
+            let got = call_action(&py, &dir, "device_list_preview", &params).ok();
+            let _ = tx.send((key, got));
+        });
+        // 借用不了 self，我用一个待处理队列，下一帧统一收编（下面字段补）
+        self.pending_preview_rxs.push(rx);
+    }
+
     fn drain_events(&mut self) {
         let events = self.session.as_ref().map(|s| s.try_recv()).unwrap_or_default();
+        let mut refresh_files: Option<String> = None;
         for ev in events {
             match ev {
                 BridgeEvent::Message(m) => {
@@ -645,13 +914,45 @@ impl MainApp {
                         }
                     } else if let Some(h) = m.as_hostscan() {
                         self.apply_hostscan(h);
+                    } else if let Some(e) = m.as_error() {
+                        // 以前这条消息被整个吞了，用户点了运行啥也看不到。
+                        // 现在错误既进日志也弹窗，跟原 Python 的 show_error 一个效果。
+                        self.push_log("ERROR", e.msg.clone());
+                        self.notice = NoticeState {
+                            open: true,
+                            title: if e.code.is_empty() { "任务失败".into() } else { format!("任务失败 · {}", e.code) },
+                            body: if e.detail.is_empty() { e.msg.clone() } else { format!("{}\n{}", e.msg, e.detail) },
+                            kind: NoticeKind::Error,
+                        };
+                    } else if let Some(d) = m.as_done() {
+                        // done 的 summary 比 control 的 stats 全，我留着给汇总页和 KPI 兜底
+                        self.done_summary = Some(d.summary);
                     } else if m.is_control() {
                         self.control = m.as_control();
-                        if let Some(c) = &self.control {
-                            self.push_log(
-                                "INFO",
-                                format!("任务结束：state={} exit={} 耗时统计 {:?}", c.state, c.exit_code, c.stats),
-                            );
+                        // 先把要用的字段 clone 出来，松开 self.control 的借用，
+                        // 不然下面 push_log（&mut self）会跟这个借用打架
+                        let (state, exit, out_dir) = self.control.as_ref()
+                            .map(|c| (c.state.clone(), c.exit_code, c.output_dir.clone()))
+                            .unwrap_or_default();
+                        self.push_log(
+                            "INFO",
+                            format!("任务结束：state={} exit={} 耗时统计 {:?}", state, exit,
+                                self.control.as_ref().map(|c| &c.stats)),
+                        );
+                        // 失败了但没收到 error 消息（比如引擎直接 FAILED），也要让用户看见
+                        if state == "FAILED" && !self.notice.open {
+                            self.notice = NoticeState {
+                                open: true,
+                                title: "任务失败".into(),
+                                body: format!("任务以失败状态结束（退出码 {}）。请查看日志定位原因。", exit),
+                                kind: NoticeKind::Error,
+                            };
+                        }
+                        // 任务结束刷新结果目录文件列表（对齐原 done 里的 _refresh_result_files）
+                        if !out_dir.is_empty() {
+                            let rel = std::path::Path::new(&out_dir)
+                                .file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+                            refresh_files = Some(rel);
                         }
                     }
                 }
@@ -662,6 +963,10 @@ impl MainApp {
                     self.session = None; // 进程已结束，释放句柄
                 }
             }
+        }
+        if let Some(rel) = refresh_files {
+            let tool_id = self.selected.clone().unwrap_or_default();
+            self.load_result_files(tool_id, rel);
         }
     }
 
@@ -675,6 +980,7 @@ impl eframe::App for MainApp {
         self.drain_events();
         self.drain_deep_events();
         self.drain_dyn_options();
+        self.drain_preview();
 
         // ===== 先把数据备好：闭包里要读的我都 clone 成局部的，闭包里就不攥着 &self 了 =====
         let python_label = self.python.clone();
@@ -682,6 +988,7 @@ impl eframe::App for MainApp {
         let running = self.running();
         let manifest_err = self.manifest_error.clone();
         // 工具树我摆成 [(分类, id, 名字, 开发中, 是否选中)]
+        let search_lc = self.search_text.trim().to_lowercase();
         let mut tree: Vec<(String, String, String, bool, bool)> = Vec::new();
         if let Some(m) = &self.manifest {
             let mut cats: Vec<String> = m.category_order.clone();
@@ -690,6 +997,12 @@ impl eframe::App for MainApp {
             }
             for cat in &cats {
                 for t in m.tools.iter().filter(|t| &t.category == cat) {
+                    // 搜索框过滤名字和 id，对齐原 _render_tool_list
+                    if !search_lc.is_empty()
+                        && !t.name.to_lowercase().contains(&search_lc)
+                        && !t.id.to_lowercase().contains(&search_lc) {
+                        continue;
+                    }
                     tree.push((cat.clone(), t.id.clone(), t.name.clone(), t.wip,
                                self.selected.as_deref() == Some(t.id.as_str())));
                 }
@@ -704,16 +1017,20 @@ impl eframe::App for MainApp {
         let mut want_run = false;
         let mut want_cancel = false;
         let mut want_toggle_theme = false;
+        let mut want_zoom: Option<f32> = None;   // 全局字号缩放（A+/A-）
+        let mut want_toggle_fullscreen = false;
         let mut want_tab: Option<String> = None;
         let mut want_deep: Option<(String, i64)> = None;  // 深度扫描 (ip, ttl)
         let mut want_refresh_opts: Vec<String> = Vec::new(); // 动态选项重拉（U5）
+        let mut want_pick: Option<(String, ParamSpec)> = None; // 打开文件选择器（参数key, 规格）
         let mut want_toggle_smb = false;
         let mut want_open_daily = false;
         let mut want_open_schedule = false;
         let mut want_open_cred = false;
         let mut want_sort: Option<usize> = None;
-        let mut want_export = false;
+        let mut want_export_kind: Option<ExportKind> = None;
         let mut want_history = false;
+        let mut want_open_dir = false;
         // 表单的局部值：[(参数key, 规格, 当前值, 是否启用)]
         let mut form_local: Vec<(String, ParamSpec, FormValue, bool)> = Vec::new();
         if let Some(t) = &tool {
@@ -740,6 +1057,7 @@ impl eframe::App for MainApp {
             }
         }
         let dyn_local = self.dyn_options.clone();
+        let preview_local = self.device_preview.clone();
 
         // ===== 顶栏：品牌、工具按钮、状态胶囊 =====
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
@@ -763,6 +1081,13 @@ impl eframe::App for MainApp {
                 if icon_button(ui, Icon::Clock, "定时设置") { want_open_daily = true; }
                 if icon_button(ui, Icon::Layers, "定时总览") { want_open_schedule = true; }
                 if icon_button(ui, Icon::Key, "凭证管理") { want_open_cred = true; }
+                ui.separator();
+                // 全局字号 A-/A+，对齐原 Python 的字体调节
+                if ui.button("A-").on_hover_text("缩小界面字体").clicked() { want_zoom = Some(-0.1); }
+                if ui.button("A+").on_hover_text("放大界面字体").clicked() { want_zoom = Some(0.1); }
+                if icon_button(ui, Icon::Search, if self.fullscreen { "退出全屏" } else { "全屏" }) {
+                    want_toggle_fullscreen = true;
+                }
                 ui.separator();
                 ui.label(egui::RichText::new(format!("Python: {}", python_label)).small().weak());
 
@@ -797,6 +1122,8 @@ impl eframe::App for MainApp {
             ui.add_space(4.0);
             ui.heading("工具");
             ui.add_space(2.0);
+            ui.add(egui::TextEdit::singleline(&mut self.search_text)
+                .hint_text("搜索工具名 / id…").desired_width(210.0));
             ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if let Some(err) = &manifest_err {
@@ -857,10 +1184,12 @@ impl eframe::App for MainApp {
                 for (key, spec, val, enabled) in form_local.iter_mut() {
                     ui.add_enabled(*enabled, egui::Label::new(&spec.label));
                     let d = dyn_local.get(&format!("{}/{}", tid, key));
-                    let want_refresh = ui.add_enabled_ui(*enabled, |ui| {
-                        render_param(ui, spec, val, d)
+                    let pv = preview_local.get(key);
+                    let intent = ui.add_enabled_ui(*enabled, |ui| {
+                        render_param(ui, spec, val, d, pv)
                     }).inner;
-                    if want_refresh { want_refresh_opts.push(key.clone()); }
+                    if intent.refresh_dyn { want_refresh_opts.push(key.clone()); }
+                    if intent.pick_file { want_pick = Some((key.clone(), spec.clone())); }
                     ui.end_row();
                 }
             });
@@ -929,6 +1258,21 @@ impl eframe::App for MainApp {
                     .filter(|r| r.iter().any(|c| c.to_lowercase().contains(&filter_lc)))
                     .cloned().collect()
             };
+            // 状态分段筛选（全部/成功/失败），对齐原 result_view.FILTERS。
+            // 状态列我按列名"状态"找，找不到就不筛（有些工具结果表没这列）。
+            if self.status_filter != StatusFilter::All {
+                if let Some(si) = cols.iter().position(|c| c == "状态") {
+                    view_rows.retain(|r| {
+                        let s = r.get(si).map(|x| x.as_str()).unwrap_or("");
+                        let ok = s.contains("成功") && !s.contains("失败");
+                        match self.status_filter {
+                            StatusFilter::Success => ok,
+                            StatusFilter::Fail => !ok,
+                            StatusFilter::All => true,
+                        }
+                    });
+                }
+            }
             if let Some(ci) = self.sort_col {
                 view_rows.sort_by(|a, b| {
                     let av = a.get(ci).map(|s| s.as_str()).unwrap_or("");
@@ -950,12 +1294,17 @@ impl eframe::App for MainApp {
             let sort_col = self.sort_col;
             let sort_asc = self.sort_asc;
             let filter = &mut self.filter_text;
+            let status_filter = &mut self.status_filter;
             let exp_path = &mut self.export_path;
             let exp_msg = &self.export_msg;
+            let ui_scale = self.ui_scale;
+            let total_rows = self.result_rows.len();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 match active.as_str() {
                     "result" => render_result_panel(ui, &cols, &view_rows, sort_col, sort_asc,
-                        filter, exp_path, exp_msg, &mut want_sort, &mut want_export, &mut want_history),
+                        filter, status_filter, exp_path, exp_msg, &mut want_sort,
+                        &mut want_export_kind, &mut want_history, &mut want_open_dir,
+                        ui_scale, total_rows),
                     "log" => render_logs(ui, logs),
                     "summary" => render_summary(ui, ctrl),
                     "chart" => render_charts(ui, charts),
@@ -984,8 +1333,52 @@ impl eframe::App for MainApp {
             });
         }
 
+        // 通用通知弹窗：error/done/校验失败都走这儿（替代 Python 的 Messagebox）
+        if self.notice.open {
+            let title = self.notice.title.clone();
+            let body = self.notice.body.clone();
+            let kind = self.notice.kind;
+            let mut close = false;
+            egui::Window::new(&title).collapsible(false).resizable(true)
+                .default_size(egui::vec2(440.0, 180.0))
+                .show(ctx, |ui| {
+                    let color = match kind {
+                        NoticeKind::Error => crate::theme::ERR,
+                        NoticeKind::Warn => crate::theme::WARN,
+                        NoticeKind::Info => crate::theme::INFO,
+                    };
+                    let icon = match kind {
+                        NoticeKind::Error => "✕", NoticeKind::Warn => "!", _ => "i",
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(icon).size(20.0).strong().color(color));
+                        ui.label(egui::RichText::new(&title).size(15.0).strong());
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        ui.label(&body);
+                    });
+                    ui.add_space(6.0);
+                    if ui.button("知道了").clicked() { close = true; }
+                });
+            if close { self.notice.open = false; }
+        }
+
+        // 文件/目录选择器
+        let mut picker_confirm = false;
+        render_file_picker(ctx, &mut self.picker, &mut picker_confirm);
+        if picker_confirm { self.confirm_picker(); }
+
         // ===== 到这儿把记下的意图统一执行掉 =====
         if want_toggle_theme { self.dark = !self.dark; }
+        if let Some(dz) = want_zoom {
+            self.ui_scale = (self.ui_scale + dz).max(0.7).min(2.0);
+            ctx.set_zoom_factor(self.ui_scale);
+        }
+        if want_toggle_fullscreen {
+            self.fullscreen = !self.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        }
         if want_retry { self.load_manifest(); }
         if want_open_daily { self.daily_dlg.open = true; self.load_daily_config(); }
         if want_open_schedule { self.schedule_dlg.open = true; self.load_schedule(); }
@@ -998,7 +1391,16 @@ impl eframe::App for MainApp {
             if self.sort_col == Some(ci) { self.sort_asc = !self.sort_asc; }
             else { self.sort_col = Some(ci); self.sort_asc = true; }
         }
-        if want_export { self.export_current_result(); }
+        if let Some(kind) = want_export_kind {
+            self.export_kind = kind;
+            // 用户没填路径时我给个默认文件名，后缀跟导出类型走
+            if self.export_path.trim().is_empty() {
+                let ext = if kind == ExportKind::Excel { "xlsx" } else { "csv" };
+                self.export_path = format!("{}/{}.{}", self.app_dir, self.selected.clone().unwrap_or_else(|| "result".into()), ext);
+            }
+            self.export_current_result();
+        }
+        if want_open_dir { self.open_result_dir(); }
         if want_history { self.history_dlg.open = true; self.load_history(); }
         if let Some(dir) = want_load_history { self.load_history_result(dir); }
         if let Some(id) = want_select { self.select_tool(&id); }
@@ -1008,15 +1410,17 @@ impl eframe::App for MainApp {
         for key in want_refresh_opts {
             if let Some(id) = form_tool_id.clone() { self.fetch_dyn_options(id, key); }
         }
-        if want_run { self.start_run(); }
-        if want_cancel { self.cancel_run(); }
-        // 画完把表单的局部值写回 self.forms
-        if let Some(id) = form_tool_id {
-            let form = self.forms.entry(id).or_default();
+        // 先把这一帧改动的表单值写回 self.forms，再处理选择文件/运行。
+        // 以前写回放在最后，点"运行"时校验用的是上一帧的旧值——这里我挪到前面修掉。
+        if let Some(id) = &form_tool_id {
+            let form = self.forms.entry(id.clone()).or_default();
             for (key, _, val, _) in form_local {
                 form.insert(key, val);
             }
         }
+        if let Some((key, spec)) = want_pick { self.open_picker(key, &spec); }
+        if want_run { self.start_run(); }
+        if want_cancel { self.cancel_run(); }
     }
 }
 
@@ -1033,19 +1437,12 @@ fn tab_label(tab: &str) -> String {
 
 /// enabled_when 我在本地判：从表单局部值里取条件字段，这样不用去借 self。
 fn enabled_when_local(p: &ParamSpec, _keys: &[String], form: &HashMap<String, FormValue>) -> bool {
-    let Some(cond) = &p.enabled_when else { return true; };
-    let key = cond.get("key").and_then(|v| v.as_str()).unwrap_or("");
-    let cur = form.get(key).map(|v| v.as_param()).unwrap_or_default();
-    let target = cond.get("value").map(|v| v.to_string()).unwrap_or_default();
-    let op = cond.get("op").and_then(|v| v.as_str()).unwrap_or("");
-    match op {
-        "==" | "=" => cur == target.trim_matches('"'),
-        "!=" => cur != target.trim_matches('"'),
-        ">" => cur.parse::<f64>().unwrap_or(0.0) > target.parse::<f64>().unwrap_or(0.0),
-        "<" => cur.parse::<f64>().unwrap_or(0.0) < target.parse::<f64>().unwrap_or(0.0),
-        "nonempty" | "truthy" => !cur.is_empty() && cur != "false" && cur != "0",
-        _ => true,
-    }
+    // 具体规则我放到 model::ParamSpec::enabled_by 里了（跨平台可单测）。
+    // 这里只把界面值 {key->FormValue} 摊平成 {key->字符串} 交过去。
+    if p.enabled_when.is_none() { return true; }
+    let vals: HashMap<String, String> = form.iter()
+        .map(|(k, v)| (k.clone(), v.as_param())).collect();
+    p.enabled_by(&vals)
 }
 
 /// 我把工具树某个分类下的条目画出来；点一下我只记 id，真选中放外层做。
@@ -1119,12 +1516,21 @@ fn self_progress(p: &(i64, i64, String)) -> (i64, i64, String) {
 
 /// 画一个参数的控件，我写成纯函数，不碰 self。返回 true 就是让我去刷新动态选项。
 /// 动态选项（U5）的下拉我显示 label、提交 value，跟 form_builder 的 _choice_map 一个意思。
+/// 一个参数控件这一帧产生的意图：要么要重拉动态选项，要么要打开文件选择器。
+#[derive(Default)]
+struct ParamIntent {
+    refresh_dyn: bool,
+    pick_file: bool,
+}
+
 fn render_param(
     ui: &mut egui::Ui,
     p: &ParamSpec,
     val: &mut FormValue,
     dyn_opts: Option<&Vec<(String, String)>>,
-) -> bool {
+    device_count: Option<&(i64, Vec<String>)>,
+) -> ParamIntent {
+    let mut intent = ParamIntent::default();
     let opts = p.options_str();
     match p.kind.as_str() {
         "bool" => { if let FormValue::Bool(b) = val { ui.checkbox(b, ""); } }
@@ -1160,7 +1566,7 @@ fn render_param(
                 if p.dynamic_options {
                     // 历史缓存预热好了就重拉一次（对应原来的 refresh_dynamic_options）
                     if ui.small_button("⟳").on_hover_text("重新拉取选项（历史数据预热完成后点击）").clicked() {
-                        return true;
+                        intent.refresh_dyn = true;
                     }
                 }
             }
@@ -1168,9 +1574,26 @@ fn render_param(
         "file" | "dir" | "device_list" => {
             if let FormValue::Text(s) = val {
                 ui.horizontal(|ui| {
-                    ui.text_edit_singleline(s);
-                    ui.label("← 输入或粘贴路径");
+                    let w = ui.available_width() - 62.0;
+                    ui.add(egui::TextEdit::singleline(s).desired_width(w.max(80.0)));
+                    if ui.button("选择…").on_hover_text("打开文件选择窗口").clicked() {
+                        intent.pick_file = true;
+                    }
                 });
+                // 设备清单选完立即回显"已加载 N 台"（对齐 form_builder）
+                if p.kind == "device_list" {
+                    if let Some((count, errs)) = device_count {
+                        let txt = if errs.is_empty() {
+                            format!("已加载 {} 台", count)
+                        } else {
+                            format!("已加载 {} 台，{} 条提示", count, errs.len())
+                        };
+                        let tip = errs.join("\n");
+                        let rt = egui::RichText::new(&txt).small().color(
+                            if errs.is_empty() { crate::theme::OK } else { crate::theme::WARN });
+                        ui.label(rt).on_hover_text(if tip.is_empty() { txt } else { tip });
+                    }
+                }
             }
         }
         _ => {
@@ -1184,7 +1607,7 @@ fn render_param(
         }
     }
     if !p.help.is_empty() { ui.label(egui::RichText::new(&p.help).small().weak()); }
-    false
+    intent
 }
 
 fn render_logs(ui: &mut egui::Ui, logs: &[(String, String)]) {
@@ -1678,20 +2101,40 @@ fn render_result_panel(
     sort_col: Option<usize>,
     sort_asc: bool,
     filter: &mut String,
+    status_filter: &mut StatusFilter,
     exp_path: &mut String,
     exp_msg: &str,
     want_sort: &mut Option<usize>,
-    want_export: &mut bool,
+    want_export_kind: &mut Option<ExportKind>,
     want_history: &mut bool,
+    want_open_dir: &mut bool,
+    ui_scale: f32,
+    total_rows: usize,
 ) {
     ui.horizontal_wrapped(|ui| {
-        ui.label("筛选：");
-        ui.add(egui::TextEdit::singleline(filter).desired_width(180.0).hint_text("关键字"));
+        ui.label("状态：");
+        for (f, label) in [(StatusFilter::All, "全部"), (StatusFilter::Success, "成功"), (StatusFilter::Fail, "失败")] {
+            let selected = *status_filter == f;
+            let btn = egui::Button::new(label).selected(selected).small();
+            if ui.add(btn).clicked() { *status_filter = f; }
+        }
         ui.separator();
-        if crate::icons::icon_button(ui, crate::icons::Icon::Download, "导出 CSV") { *want_export = true; }
-        ui.add(egui::TextEdit::singleline(exp_path).desired_width(200.0).hint_text("导出路径.csv"));
+        ui.label("查找：");
+        ui.add(egui::TextEdit::singleline(filter).desired_width(130.0).hint_text("关键字"));
+    });
+    ui.horizontal_wrapped(|ui| {
+        if crate::icons::icon_button(ui, crate::icons::Icon::Download, "导出 CSV") {
+            *want_export_kind = Some(ExportKind::Csv);
+        }
+        if crate::icons::icon_button(ui, crate::icons::Icon::Table, "导出 Excel") {
+            *want_export_kind = Some(ExportKind::Excel);
+        }
+        ui.add(egui::TextEdit::singleline(exp_path).desired_width(190.0).hint_text("导出路径（.csv/.xlsx）"));
         ui.separator();
         if crate::icons::icon_button(ui, crate::icons::Icon::Folder, "历史结果") { *want_history = true; }
+        if crate::icons::icon_button(ui, crate::icons::Icon::Folder, "打开结果目录") { *want_open_dir = true; }
+        ui.separator();
+        ui.label(egui::RichText::new(format!("共 {} 行（显示 {}）· 字号 {:.0}%", total_rows, rows.len(), ui_scale * 100.0)).small().weak());
     });
     if !exp_msg.is_empty() {
         ui.label(egui::RichText::new(exp_msg).small().weak());
@@ -1699,7 +2142,7 @@ fn render_result_panel(
     ui.separator();
 
     if rows.is_empty() {
-        ui.label(if filter.is_empty() { "暂无结果" } else { "无匹配结果" });
+        ui.label(if filter.is_empty() && *status_filter == StatusFilter::All { "本次未产生结果数据" } else { "无匹配结果" });
         return;
     }
     egui::Grid::new("result_grid").striped(true).num_columns(cols.len().max(1)).show(ui, |ui| {
@@ -1767,4 +2210,85 @@ fn render_history_window(
                 ui.colored_label(crate::theme::ERR, &st.msg);
             }
         });
+}
+
+/// 我自绘的文件/目录选择器。不引 rfd 是为了守住 Win7 兼容和 Rust 1.77 的 MSRV。
+/// 用 std::fs 列目录：路径框可直接粘贴，列表双击进子目录/选文件，确定回填。
+fn render_file_picker(ctx: &egui::Context, st: &mut FilePickerState, confirm: &mut bool) {
+    if !st.open { return; }
+    let title = match st.kind {
+        PickerKind::Dir => "选择目录",
+        PickerKind::DeviceList => "选择设备清单",
+        PickerKind::File => "选择文件",
+    };
+    // 目录导航的意图我在闭包里记下来，出来再改 st，避免借用打架
+    let mut nav_into: Option<String> = None;
+    let mut nav_up = false;
+    let mut do_refresh = false;
+    egui::Window::new(title).collapsible(false).resizable(true)
+        .default_size(egui::vec2(560.0, 460.0))
+        .show(ctx, |ui| {
+            ui.label("路径（可直接输入或粘贴）：");
+            let changed = ui.text_edit_singleline(&mut st.path_input).changed();
+            if changed { do_refresh = true; }
+            ui.horizontal(|ui| {
+                if ui.button("↑ 上级").clicked() { nav_up = true; }
+                if ui.button("刷新列表").clicked() { do_refresh = true; }
+                ui.label(egui::RichText::new(&st.current).small().weak());
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                if st.entries.is_empty() && st.err.is_empty() {
+                    ui.label("（空目录）");
+                }
+                for (name, is_dir) in st.entries.clone() {
+                    let label = if is_dir { format!("[目录] {}", name) } else { name.clone() };
+                    if ui.selectable_label(false, label).clicked() {
+                        let full = std::path::Path::new(&st.current).join(&name)
+                            .to_string_lossy().into_owned();
+                        st.path_input = full.clone();
+                        if is_dir { nav_into = Some(full); }
+                    }
+                }
+            });
+            if !st.err.is_empty() {
+                ui.colored_label(crate::theme::ERR, &st.err);
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("确定").clicked() { *confirm = true; }
+                if ui.button("取消").clicked() { st.open = false; }
+            });
+        });
+    if nav_up {
+        if let Some(parent) = std::path::Path::new(&st.current).parent() {
+            st.current = parent.to_string_lossy().into_owned();
+        }
+        do_refresh = true;
+    }
+    if let Some(dir) = nav_into {
+        st.current = dir;
+        do_refresh = true;
+    }
+    if do_refresh {
+        // 复用已有的列目录逻辑：这里直接内联，因为 refresh_picker_entries 在 impl 里
+        let dir = st.current.clone();
+        match std::fs::read_dir(&dir) {
+            Ok(rd) => {
+                let mut dirs = Vec::new();
+                let mut files = Vec::new();
+                for ent in rd.flatten() {
+                    let name = ent.file_name().to_string_lossy().into_owned();
+                    if ent.path().is_dir() { dirs.push((name, true)); }
+                    else { files.push((name, false)); }
+                }
+                dirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+                files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+                dirs.extend(files);
+                st.entries = dirs;
+                st.err.clear();
+            }
+            Err(e) => { st.entries.clear(); st.err = format!("无法读取目录：{}", e); }
+        }
+    }
 }

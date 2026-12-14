@@ -225,6 +225,55 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
                     opts.append({"label": str(o), "value": str(o)})
             return {"ok": True, "data": {"options": opts}}
 
+        if action == "device_list_preview":
+            # 原 Python 的 form_builder.refresh_device_count：选完清单立即校验回显，
+            # Rust 那边选文件按钮要拿这个数填"已加载 N 台"。
+            from infra.device_loader import load_devices
+            path = str(params.get("path", ""))
+            if not path:
+                return {"ok": True, "data": {"count": 0, "errors": []}}
+            no_cred = str(params.get("no_credential", "")).lower() in ("1", "true", "yes", "on")
+            kw = {"default_credential_ref": "default"} if no_cred else {}
+            try:
+                devices, errs = load_devices(path, **kw)
+            except Exception as exc:
+                return {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+            return {"ok": True, "data": {"count": len(devices), "errors": [str(e) for e in (errs or [])]}}
+
+        if action == "list_output_files":
+            # 结果目录文件列表（对齐原 _refresh_result_files）
+            tool_id = str(params.get("tool_id", ""))
+            rel = str(params.get("dir", ""))
+            target = (BASE_DIR / "output" / tool_id / rel).resolve()
+            allowed = (BASE_DIR / "output").resolve()
+            if allowed != target and allowed not in target.parents:
+                return {"ok": False, "error": "非法路径"}
+            if not target.is_dir():
+                return {"ok": True, "data": {"files": [], "dir": str(target)}}
+            exts = {".xlsx", ".csv", ".xls", ".json", ".txt", ".log"}
+            files = [p.name for p in sorted(target.iterdir())
+                     if p.is_file() and p.suffix.lower() in exts]
+            return {"ok": True, "data": {"files": files, "dir": str(target)}}
+
+        if action == "open_output_dir":
+            # 用系统文件管理器打开结果目录，原 Python 的 open_output_dir
+            import subprocess
+            import sys
+            rel = str(params.get("dir", ""))
+            tool_id = str(params.get("tool_id", ""))
+            target = (BASE_DIR / "output" / tool_id / rel).resolve() if rel else (BASE_DIR / "output").resolve()
+            allowed = (BASE_DIR / "output").resolve()
+            if allowed != target and allowed not in target.parents:
+                return {"ok": False, "error": "非法路径"}
+            target.mkdir(parents=True, exist_ok=True)
+            if sys.platform.startswith("win"):
+                subprocess.Popen(["explorer", str(target)])
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(target)])
+            else:
+                subprocess.Popen(["xdg-open", str(target)])
+            return {"ok": True, "data": {"dir": str(target)}}
+
         if action == "export_result":
             from core.result_writer import export_rows
             path = str(params.get("path", ""))
