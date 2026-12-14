@@ -106,8 +106,8 @@ def get_product(vendor, device_name=None):
     """返回厂商产品类型：switch | firewall | None。
 
     声明了 products 的厂商按设备名（name_marks）分产品：
-    厂商列写「烽火」但设备名含 DP / FW1000 的是**迪普防火墙**（firewall），
-    其余是烽火交换机（switch）——与现场脚本 detect_fiberhome_product 一致。
+    厂商列写「烽火」但设备名含 DP / FW1000 的是迪普防火墙（firewall），
+    其余是烽火交换机（switch），与现场脚本 detect_fiberhome_product 一致。
     其余厂商直接用 product 字段（如迪普恒为 firewall）。
     """
     cfg, _ = get_profile(vendor)
@@ -127,8 +127,8 @@ def get_paging_cmd(vendor, device_ip=None, device_name=None, for_backup=False):
 
     - 华为：screen-length 0 temporary
     - 思科/锐捷/中兴：terminal length 0
-    - 烽火：**接口采集**统一 terminal length 0（交换机），
-      **配置备份**按 IP 名单分（现场脚本 netmiko_SSH.py 的那批 IP 用 terminal line 0）
+    - 烽火：接口采集统一 terminal length 0（交换机），
+      配置备份按 IP 名单分（现场脚本 netmiko_SSH.py 的那批 IP 用 terminal line 0）
     """
     cfg, _ = get_profile(vendor)
     by_ip = cfg.get("paging_off_by_ip") or {}
@@ -156,7 +156,7 @@ def get_paging_cmd(vendor, device_ip=None, device_name=None, for_backup=False):
 def get_device_type_label(vendor, device_name=None):
     """写进日志首行的设备类型标识（解析器靠它准确识别厂商）。
 
-    厂商列写「烽火」的设备里，设备名含 DP / FW1000 的是**迪普防火墙**
+    厂商列写「烽火」的设备里，设备名含 DP / FW1000 的是迪普防火墙
     （现场脚本 detect_fiberhome_product），要标 DPtech 按迪普规则解析；
     其余是烽火交换机，标 FiberHome。厂商列本身写「迪普」的一律 DPtech。
     """

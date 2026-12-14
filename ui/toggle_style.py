@@ -7,11 +7,11 @@ style.configure(background=) 改不到它；Tk 8.6 的 element 不支持 configu
 同名 create 会抛 Duplicate element。
 
 做法：找出 theme_images 里所有「拨钮图」并按 (off, on, disabled, on_disabled)
-四张一组重画像素。识别依据：宽高比约 1.4~2.0、宽 15~48、高 10~30 —— 在
+四张一组重画像素。识别依据：宽高比约 1.4~2.0、宽 15~48、高 10~30，在
 本项目实际主题下只命中拨钮（其他图是滚动条箭头 13x11 / 28x9 / 9x28）。
 图片对象和 Tcl 名字都不变，所有引用它的拨钮立即换色。
 
-关键坑：不能调用 create_round_toggle_assets 拿名字——它会**新建**一批图，
+关键坑：不能调用 create_round_toggle_assets 拿名字，它会新建一批图，
 element 引用的仍是旧图，改了白改。必须直接在 theme_images 里找现存对象。
 
 主题切换后 ttkbootstrap 重建图片，调用方每次主题刷新再调一次 install。

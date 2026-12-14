@@ -2,7 +2,7 @@
 """CRC 趋势分析（基于历史 result.xlsx 按天累积，一次生成多张图）。
 
 复用 output/crc_compare/*/result.xlsx 作为历史库，一次运行可按需同时产出：
-- 全局接口 CRC 差值排行 TopN（**锁定指定日期**，不再跨日累加）
+- 全局接口 CRC 差值排行 TopN（锁定指定日期，不再跨日累加）
 - 按厂商分别排行（每个厂商一张）
 - 按设备排行（指定设备或差值最大的若干台）
 - 接口走势图（单接口双轴明细；多接口额外出一张同轴对比图）
@@ -62,7 +62,7 @@ def _cn_num(v, _pos=None):
 
 # 接口类型缩写：长前缀在 267px 宽的卡片里占掉半个标签区，
 # 且截断后 "Ten-GigabitEthernet1/0/8" 和 "Ethernet1/0/8" 都会变成
-# "…Ethernet1/0/8" —— 两种完全不同的口显示成一个名字。
+# "…Ethernet1/0/8"，两种完全不同的口显示成一个名字。
 # 注意顺序：必须先匹配长的（Ten-GigabitEthernet 含 GigabitEthernet 子串）。
 _IFACE_ABBR = (
     ("Ten-GigabitEthernet", "XGE"),
@@ -137,9 +137,9 @@ def _insufficient_figure(Figure, days):
     """历史不足时给一张最小的提示卡，而不是画一张空图。
 
     要点：
-    1. **不建坐标轴**——单日数据下 autoscale 会退化（±0.05 的刻度配空白坐标区），
+    1. 不建坐标轴，单日数据下 autoscale 会退化（±0.05 的刻度配空白坐标区），
        把提示塞进坐标区还会被 `_scale_figure` 放大到撑破卡片；
-    2. **每行不超过 8 个字**——卡片只有 266px 宽，9pt 的中文一行放得下 10 个字左右，
+    2. 每行不超过 8 个字，卡片只有 266px 宽，9pt 的中文一行放得下 10 个字左右，
        写成整句（"当前仅 1 天历史（2026-10-28）"）会左右两边同时被裁掉。
     """
     fig = Figure(figsize=(2.4, 2.2), layout="constrained", facecolor="white")
@@ -476,7 +476,7 @@ class CrcTrendTool(BaseTool):
             elif not ifaces:
                 ctx.log("设备「%s」当日没有接口数据，无法生成走势图" % device, level="WARN")
             elif len(all_dates) < 2:
-                # 只有 1 天：画不出走势。只给**一张**提示卡，不要按接口各出一张
+                # 只有 1 天：画不出走势。只给一张提示卡，不要按接口各出一张
                 # （5 个接口就是 5 张一模一样的"仅 1 天"，整页都是重复提示）
                 ctx.log("历史仅 %d 天（%s），走势图需要至少 2 天数据，"
                         "本次只输出一张提示卡" % (len(all_dates), all_dates[-1]),

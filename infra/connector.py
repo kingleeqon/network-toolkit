@@ -213,11 +213,11 @@ class ParamikoSession(Session):
     def _read(self, timeout=30, end_marker=None):
         """读一条命令的输出。
 
-        **有 end_marker**（烽火交换机的配置以 !end 收尾）：只有拿到标记才算
-        读完；中途分页就回空格翻页；长时间没数据也回空格试翻页——设备的分页
+        有 end_marker（烽火交换机的配置以 !end 收尾）：只有拿到标记才算
+        读完；中途分页就回空格翻页；长时间没数据也回空格试翻页，设备的分页
         提示形态不固定，认不出时靠翻页兜底，否则只能拿到第一屏（配置残缺）。
 
-        **没有 end_marker**：末行是提示符且静默 IDLE_WAIT 即收工。
+        没有 end_marker：末行是提示符且静默 IDLE_WAIT 即收工。
         """
         buffer = b""
         deadline = time.time() + timeout
@@ -371,9 +371,9 @@ def run_e1000(session, cmd, timeout=30):
     这类设备的 `screen-length 0 temporary` 不生效，必须进 vty 改；
     序列里的命令都不带可识别结束标志，所以用 send_timing（不等提示符）。
 
-    **命令必须夹在 undo screen-length 之前**：undo 之后分页立刻恢复，
+    命令必须夹在 undo screen-length 之前：undo 之后分页立刻恢复，
     长输出会卡在 ---- More ---- 上等不到提示符（表现为 Pattern not detected）。
-    **exit 必须 return**：只 undo 不退出的话会话停在 [xxx-ui-vty0-4]，
+    exit 必须 return：只 undo 不退出的话会话停在 [xxx-ui-vty0-4]，
     同一个会话里后续命令按基准提示符判定都会失败。
 
     现场脚本参考：netmiko_SSH_device_system.py / netmiko_SSH.py 的

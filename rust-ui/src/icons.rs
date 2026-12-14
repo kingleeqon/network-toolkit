@@ -1,7 +1,7 @@
-//! 运行时矢量图标（U18，对应 Python 版 ui/icons.py）。
-//! Python 侧用 Pillow 在内存里画 24x24 线性图标；egui 直接用 Painter 画线，
-//! 无位图、无外部依赖、随主题换色、任意 DPI 不发糊。
-//! 坐标系沿用 ui/icons.py 的 24x24 设计稿，缩放到目标矩形。
+//! 图标我这版是运行时拿线条画出来的（U18，跟 Python 那套 ui/icons.py 对着来）。
+//! Python 那边用 Pillow 在内存里画 24x24 的线性图标，我这边直接用 egui 的 Painter 画线，
+//! 不用图片、不引第三方，主题一换颜色跟着变，缩放也不糊。
+//! 坐标我照抄 ui/icons.py 的 24x24 设计稿，画的时候缩到目标矩形里。
 
 use eframe::egui;
 
@@ -12,7 +12,7 @@ pub enum Icon {
     Search, Shield, Chart, Filter, Info, Check, X, Alert, Scan, Terminal, Table,
 }
 
-/// 把 24x24 设计坐标映射到目标矩形。
+/// 我把 24x24 的设计坐标换算到实际要画的矩形上。
 fn s(rect: &egui::Rect, x: f32, y: f32) -> egui::Pos2 {
     egui::pos2(
         rect.left() + x / 24.0 * rect.width(),
@@ -20,7 +20,7 @@ fn s(rect: &egui::Rect, x: f32, y: f32) -> egui::Pos2 {
     )
 }
 
-/// 画一个图标（stroke 宽度与 ui/icons.py 的 _STROKE=1.8 对齐）。
+/// 画一个图标，线宽我跟 ui/icons.py 的 _STROKE=1.8 对齐。
 pub fn draw(p: &egui::Painter, icon: Icon, rect: egui::Rect, color: egui::Color32) {
     let w = (rect.width() / 24.0 * 1.8).max(1.0);
     let st = egui::Stroke::new(w, color);
@@ -56,7 +56,7 @@ pub fn draw(p: &egui::Painter, icon: Icon, rect: egui::Rect, color: egui::Color3
             }
         }
         Icon::Contrast => {
-            // 圆 + 左半填充（同 ui/icons.py 的 i_contrast）
+            // 一个圆，左半边填实（跟 ui/icons.py 的 i_contrast 一个画法）
             let c = s(&rect, 12.0, 12.0);
             let r = rect.width() * 8.0 / 24.0;
             p.circle_stroke(c, r, st);
@@ -197,12 +197,12 @@ pub fn draw(p: &egui::Painter, icon: Icon, rect: egui::Rect, color: egui::Color3
     }
 }
 
-/// 图标 + 文字按钮（运行时绘制，无图片资源）。
+/// 一个带图标的文字按钮，图标是现画的，不用图片资源。
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, text: &str) -> bool {
     icon_button_ex(ui, icon, text, false)
 }
 
-/// primary=true 时用琥珀实底（主操作按钮，如「运行」）。
+/// primary 传 true 我就给琥珀实底，留给「运行」这种主操作按钮用。
 pub fn icon_button_ex(ui: &mut egui::Ui, icon: Icon, text: &str, primary: bool) -> bool {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER);

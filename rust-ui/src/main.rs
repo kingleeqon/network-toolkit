@@ -1,5 +1,5 @@
-//! 程序入口。Windows 目标启动 egui GUI；非 Windows 目标仅作为逻辑层占位
-//! （核心逻辑在 lib crate，单元测试跨平台可跑）。
+//! 程序从这儿进。Windows 上我把 egui 界面拉起来；
+//! 别的系统这里只留个空壳，真正的核心都在 lib 里，单元测试照样跨平台跑。
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]

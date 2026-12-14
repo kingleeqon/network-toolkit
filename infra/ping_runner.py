@@ -7,7 +7,7 @@
 - BasePingEngine / SystemPingEngine / PythonPingEngine：双引擎统一接口
 - build_engine：按名称构造引擎（降级决策在 tools/ping_check.py）
 
-线程模型：本模块只做纯计算与子进程调用，**不碰任何 Tk 控件**。
+线程模型：本模块只做纯计算与子进程调用，不碰任何 Tk 控件。
 Python 3.8 兼容：类型注解一律 typing，禁止 list[...] / int | None。
 """
 import ipaddress
@@ -26,7 +26,7 @@ MAX_TARGETS_CONTINUOUS = 20
 MAX_IPV6_PREFIX = 120       # IPv6 CIDR 展开上限 /120（256 地址）
 
 # 系统 ping 输出解析：中英文都认。
-# 只解析逐包 RTT——发包/收包/丢包一律由我们自己按包计数（sent=实际调用数，
+# 只解析逐包 RTT，发包/收包/丢包一律由我们自己按包计数（sent=实际调用数，
 # received=解析到的 RTT 数），回显里的 "Sent = N / Received = M" 只在一次多包
 # 调用时才有参考价值，而现在已经统一逐包调用，再解析它反而会把 sent 覆盖成 1。
 _RE_RTT = re.compile(r"(?:时间|time)\s*[=<]\s*([\d.]+)\s*ms", re.I)
@@ -133,7 +133,7 @@ def _expand_cidr(text, dns_attempts=3):
     if count > MAX_TARGETS_NORMAL:
         raise ValueError("网段展开 %d 个地址，超过上限 %d" % (count, MAX_TARGETS_NORMAL))
     # IPv4 去掉网络号/广播地址（/31 /32 除外）；IPv6 全部地址可 ping，
-    # 不用 hosts()——它会额外排除子网路由地址（如 /126 的 ::0），
+    # 不用 hosts()，它会额外排除子网路由地址（如 /126 的 ::0），
     # 导致 /126 只出 3 个目标，与"展开 2^n 个地址"的口径不符。
     if net.version == 4 and net.prefixlen < 31:
         iterable = net.hosts()
@@ -281,9 +281,9 @@ class SystemPingEngine(BasePingEngine):
         else:
             calls = max(1, int(params.get("packet_count", 4)))
 
-        # **一律一包一次调用**（不再 -n N 一次打完）：
+        # 一律一包一次调用（不再 -n N 一次打完）：
         # 一次打 N 包时子进程要等 N 个包全回完才退出，输出整段才被解析，
-        # 于是 N 个 RTT 是同一瞬间到达的——图表在任务结束前拿不到任何点，
+        # 于是 N 个 RTT 是同一瞬间到达的，图表在任务结束前拿不到任何点，
         # 用户看到的就是"指定包数只有结束才出图"。逐包调用才能边收包边刷新，
         # 顺带让 interval_ms 真正生效（一次多包时 Windows ping 固定 1s 间隔）。
         per_call = 1

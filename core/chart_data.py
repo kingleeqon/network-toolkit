@@ -1,17 +1,17 @@
 # -*- coding: utf-8 -*-
-"""图表数据化：把 chart 消息里的 Figure / raw 转成可跨进程传输的结构化数据。
+"""我写这个文件，是把 chart 消息里的 Figure / raw 变成能跨进程传的结构化数据。
 
-- 不改动任何工具，也不改动原 tkinter UI：Figure 仍照常生成给主线程渲染。
-- 仅在 bridge 序列化时，为 chart 消息附加 `chartdata` 字段（纯 JSON 结构）。
-- Rust 端消费 chartdata 用 egui_plot 重绘，忽略不可序列化的 Figure/render。
-
-Python 3.8 兼容：不用 PEP604 联合类型与内建泛型。
+Figure 过不了进程边界，但我没去改任何工具和原来的 tkinter 界面，
+它们照样生成 Figure 给主线程画。我只是在 bridge 序列化那一步，
+给 chart 消息多塞一个 chartdata 字段（纯 JSON），Rust 拿去用 egui_plot 重画，
+Figure/render 那些没法序列化的就丢掉不管。
+还是那条规矩：兼容 Python 3.8，别用 PEP604 和新版内建泛型。
 """
 from typing import Any, Dict, List, Optional
 
 
 def _hover_to_data(fig: Any, title: str) -> Optional[Dict[str, Any]]:
-    """从 matplotlib Figure 的 `_ntk_hover` 提取结构化数据（crc_trend 的柱/走势图）。"""
+    """crc_trend 画图时把数据藏在 Figure 的 _ntk_hover 里，我从那儿把它掏出来。"""
     hover = getattr(fig, "_ntk_hover", None)
     if not hover:
         return None
@@ -22,14 +22,14 @@ def _hover_to_data(fig: Any, title: str) -> Optional[Dict[str, Any]]:
     labels = [str(it.get("title", "")) for it in items]
     values = [_num(it.get("value")) for it in items]
     notes = [str(it.get("sub", "")) for it in items]
-    # horizontal=True → 横向条形图（排行）；False → 纵向（每日 diff 柱 + 累计在 sub）
+    # horizontal 为真就是横向排行条，为假是纵向的每日 diff 柱，累计值塞在 sub 里
     if horizontal:
         return {
             "kind": "bar", "title": title, "horizontal": True,
             "value_label": str(hover.get("value_label", "")),
             "labels": labels, "values": values, "notes": notes,
         }
-    # 纵向：把 sub 里的「累计 xxx」尝试解析为第二条线
+    # 纵向图里 sub 写着「累计 xxx」，我试着把它抠出来当第二条线
     today = [_parse_sub_number(n) for n in notes]
     data: Dict[str, Any] = {
         "kind": "bar", "title": title, "horizontal": False,
@@ -51,17 +51,17 @@ def _num(v: Any) -> float:
 
 
 def _parse_sub_number(sub: str) -> Optional[float]:
-    """从 '累计 12345' / 'SW-01\n连续 3 天' 之类文本里抽出数值，抽不到返回 None。"""
+    """sub 里那种「累计 12345」「SW-01 连续 3 天」的文字，我把数字抠出来，抠不到就返回 None。"""
     import re
     m = re.search(r"(-?[\d,]+(?:\.\d+)?)", str(sub).replace(",", ""))
     return _num(m.group(1)) if m else None
 
 
 def _raw_to_data(raw: Any, title: str, key: str) -> Optional[Dict[str, Any]]:
-    """把 ping_check 的 raw 纯数据转成结构化数据。"""
+    """ping_check 传过来的 raw 本来就是纯数据，我按 key 认出是哪种图再转成结构。"""
     if raw is None:
         return None
-    # 延迟走势：{"series":[(label,[(seq,rtt),...]),...], "no_reply":[...]} 或旧格式 list
+    # 延迟走势：{"series":[(label,[(seq,rtt),...]),...], "no_reply":[...]}，老版本直接是 list
     if key == "ping_latency" or (isinstance(raw, dict) and "series" in raw):
         series_in = raw.get("series", []) if isinstance(raw, dict) else list(raw)
         no_reply = list(raw.get("no_reply", [])) if isinstance(raw, dict) else []
@@ -75,7 +75,7 @@ def _raw_to_data(raw: Any, title: str, key: str) -> Optional[Dict[str, Any]]:
             series.append({"label": str(label), "points": points})
         return {"kind": "line", "title": title, "series": series,
                 "x_label": "序号", "y_label": "RTT(ms)", "no_reply": [str(x) for x in no_reply]}
-    # 丢包率：[(label, loss_pct), ...]
+    # 丢包率就是一串 (label, 百分比)，我按百分比从高到低排
     if key == "ping_loss" or (isinstance(raw, list) and raw and isinstance(raw[0], (list, tuple)) and len(raw[0]) == 2):
         pairs = [(str(a), _num(b)) for a, b in raw]
         pairs.sort(key=lambda kv: -kv[1])
@@ -83,7 +83,7 @@ def _raw_to_data(raw: Any, title: str, key: str) -> Optional[Dict[str, Any]]:
                 "value_label": "丢包率(%)",
                 "labels": [p[0] for p in pairs], "values": [p[1] for p in pairs],
                 "notes": [""] * len(pairs)}
-    # 详情：PingResult 对象，取 series
+    # 详情这张是 PingResult 对象，我直接从它的 series 里取点
     series_attr = getattr(raw, "series", None)
     if series_attr is not None:
         points = [[_num(p[0]), _num(p[1])] for p in series_attr if isinstance(p, (list, tuple)) and len(p) >= 2]
@@ -95,12 +95,12 @@ def _raw_to_data(raw: Any, title: str, key: str) -> Optional[Dict[str, Any]]:
 
 
 def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """入口：从 chart 消息的 payload 生成 chartdata；失败返回 None（不影响原消息流）。"""
+    """这是我的总入口：从 chart 消息的 payload 里做出 chartdata，做不出来就返回 None，不耽误原来的消息流。"""
     if not isinstance(payload, dict):
         return None
     title = str(payload.get("title", ""))
     key = str(payload.get("key", ""))
-    # ping_check：raw 已是纯数据，优先用它（Figure 是实时空图）
+    # ping_check 的 Figure 是张实时空图，数据全在 raw 里，我优先认它
     raw = payload.get("raw")
     if raw is not None:
         try:
@@ -110,7 +110,7 @@ def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 return data
         except Exception:
             pass
-    # crc_trend：从 Figure 的 _ntk_hover 提取
+    # crc_trend 的数据在 Figure 的 _ntk_hover 里，去那儿找
     fig = payload.get("figure")
     if fig is not None:
         try:
@@ -120,8 +120,8 @@ def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 return data
         except Exception:
             pass
-        # 无 hover 数据的提示卡（如「历史数据不足」「暂无数据」）：
-        # 提取 ax.texts 的文字，产出 notice 型数据，避免 Rust 侧显示「未知图表类型」
+        # 像「历史数据不足」「暂无数据」这种提示卡没有 hover 数据，
+        # 我就把 ax.texts 里的文字捞出来做个 notice，免得 Rust 那边显示「未知图表类型」
         try:
             data = _notice_to_data(fig, title)
             if data:
@@ -133,7 +133,7 @@ def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def _notice_to_data(fig: Any, title: str) -> Optional[Dict[str, Any]]:
-    """把纯文字 Figure（axis off 的提示卡）转成 notice 型数据。"""
+    """那种关了坐标轴的纯文字提示卡，我把上面的字读出来做成 notice 数据。"""
     axes = getattr(fig, "axes", None) or []
     texts: List[str] = []
     for ax in axes:

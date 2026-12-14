@@ -1,6 +1,6 @@
-//! bridge 子进程驱动：spawn Python `--bridge`，异步逐行读 stdout 解析消息，
-//! 通过 mpsc 推给 UI 线程；stdin 写 cancel 指令；进程退出回收。
-//! 目标 Rust 1.77.2 / Win7：只用 std，不依赖 unix-only API。
+//! 这层是我用来驱动 Python 子进程的：把 `--bridge` 拉起来，开个线程逐行读 stdout 解消息，
+//! 再通过 mpsc 递给界面线程；要停就往 stdin 写 cancel；进程退了把它回收掉。
+//! 目标是 Rust 1.77.2 跑 Win7，所以我只用了标准库，没碰任何只在 unix 上才有的接口。
 use crate::model::{parse_line, Manifest, RawMessage};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -11,8 +11,8 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// 同步加载工具清单：运行 `python main.py --list-tools-json`，解析 stdout JSON。
-/// 工具表不写死在 Rust，保住 Python 侧「丢 .py 即接入」的特性。
+/// 我同步跑一次 `python main.py --list-tools-json`，把 stdout 的 JSON 解析成工具清单。
+/// 工具表我没写死在 Rust 里，这样 Python 那边丢个 .py 文件进来就自动接入，这个特性我得留着。
 pub fn load_manifest(python_path: &str, app_dir: &str) -> Result<Manifest, String> {
     #[cfg(windows)]
     let mut cmd = {
@@ -39,19 +39,19 @@ pub fn load_manifest(python_path: &str, app_dir: &str) -> Result<Manifest, Strin
     serde_json::from_str::<Manifest>(text.trim()).map_err(|e| format!("清单 JSON 解析失败: {}", e))
 }
 
-/// UI 线程从 channel 收到的事件。
+/// 界面线程从 channel 里捞到的事件。
 #[derive(Debug)]
 pub enum BridgeEvent {
     Message(RawMessage),
-    /// 进程正常结束，携带退出码（0/1/2）。
+    /// 进程正常收场，带着退出码（0/1/2）回来。
     Exited(i32),
-    /// 协议流中的坏行（忽略但上报，便于排查），不影响主流程。
+    /// 协议流里读到的坏行，我忽略掉但照样报上去，好排查，不耽误主流程。
     BadLine(String),
-    /// 读取 stdout 失败。
+    /// 读 stdout 读崩了。
     IoError(String),
 }
 
-/// 公共：起一个线程逐行读 child stdout 解析消息，结束后 wait 回收，推到 channel。
+/// 公共的那套我拎出来了：起个线程逐行读子进程的 stdout 解消息，完了 wait 回收，再推进 channel。
 fn spawn_stdout_reader(
     mut child: Child,
     stdout: std::process::ChildStdout,
@@ -77,8 +77,8 @@ fn spawn_stdout_reader(
     });
 }
 
-/// 同步调用管理类桥接命令，返回 __action_result__ 的 data（JSON 字符串）。
-/// 用于定时/凭证等快速命令：UI 需要立即拿到结果，不适合异步流。
+/// 我同步调一次管理类的桥接命令，把 __action_result__ 里的 data（JSON 串）拿回来。
+/// 定时、凭证这种一下子就能出结果的活儿用它，界面要立刻看到值，走异步流不合适。
 pub fn call_action(
     python_path: &str,
     app_dir: &str,
@@ -110,8 +110,8 @@ pub fn call_action(
     result.ok_or_else(|| "未收到 action_result".to_string())
 }
 
-/// 一次性桥接命令（如 deep_scan）：`python main.py --bridge-action <action> k=v ...`
-/// 返回 receiver，调用方在 UI 帧里非阻塞 drain，直到收到 Exited。
+/// 一次性的桥接命令（比如 deep_scan）：`python main.py --bridge-action <action> k=v ...`
+/// 我返回一个 receiver，调用方在界面帧里非阻塞地抽，抽到 Exited 为止。
 pub fn run_action(
     python_path: &str,
     app_dir: &str,
@@ -140,16 +140,16 @@ pub fn run_action(
     Ok(rx)
 }
 
-/// 运行中的一个 bridge 会话句柄。
+/// 一个正在跑的 bridge 会话，我拿这个句柄管它。
 pub struct BridgeSession {
     stdin: Option<ChildStdin>,
     rx: Receiver<BridgeEvent>,
 }
 
 impl BridgeSession {
-    /// 启动 `python <app_dir>/main.py --bridge <tool_id> k=v ...`
-    /// python_path: Python 解释器（打包时为便携版 python.exe）
-    /// app_dir: main.py 所在目录
+    /// 我把 `python <app_dir>/main.py --bridge <tool_id> k=v ...` 拉起来
+    /// python_path 是解释器路径（打包时换成便携版 python.exe）
+    /// app_dir 就是 main.py 待的那个目录
     pub fn spawn(
         python_path: &str,
         app_dir: &str,
@@ -182,14 +182,14 @@ impl BridgeSession {
         Ok(Self { stdin, rx })
     }
 
-    /// 非阻塞拉取当前已到达的事件。
+    /// 非阻塞地把当前已经到的事件捞出来。
     pub fn try_recv(&self) -> Vec<BridgeEvent> {
         let mut out = Vec::new();
         while let Ok(ev) = self.rx.try_recv() { out.push(ev); }
         out
     }
 
-    /// 向子进程下发取消指令。
+    /// 给子进程下发一条取消指令。
     pub fn cancel(&mut self) -> Result<(), String> {
         if let Some(fd) = self.stdin.as_mut() {
             fd.write_all(b"{\"cmd\":\"cancel\"}\n").map_err(|e| e.to_string())?;
@@ -212,9 +212,9 @@ mod tests {
         assert_eq!(v["cmd"], "cancel");
     }
 
-    /// 端到端：真实启动 Python bridge 跑 demo_scan，校验消息流与终态。
-    /// 需要环境有 python3 且工作目录指向仓库根；CI/本地手动运行，默认 ignore
-    /// 以避免 cargo test 在纯 UI 环境依赖外部解释器。
+    /// 这个我做了端到端：真把 Python bridge 拉起来跑一遍 demo_scan，验消息流和终态。
+    /// 它要求机器上有 python3、工作目录还得指到仓库根，所以默认 ignore，
+    /// 只在我手动或 CI 上跑，免得纯界面环境里 cargo test 还去依赖外部解释器。
     #[test]
     #[ignore]
     fn e2e_demo_scan_via_bridge() {

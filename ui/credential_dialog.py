@@ -2,7 +2,7 @@
 """凭证管理窗口。
 
 采集类工具要登录设备，必须有账号密码。凭证用 Windows DPAPI 加密后存在
-用户目录（infra/credential_store.py），**明文不落盘**。
+用户目录（infra/credential_store.py），明文不落盘。
 
 没有这个窗口，凭证库永远是空的，采集第一步就会报
 「凭证「default」不存在或解密失败」。

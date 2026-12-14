@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""跨进程桥接层：把任务引擎的 emit 消息流转成 stdout 逐行 JSON。
+"""我加的这一层，把任务引擎 emit 的消息逐行写成 JSON 送到 stdout。
 
-供 Rust UI 以子进程方式驱动 Python 逻辑层（sidecar 模式）。
-不改动任何既有工具与 core 契约，仅在入口侧新增适配。
-Python 3.8 兼容：不用 PEP604 联合类型与内建泛型。
+Rust 那边用子进程跑我这套 Python 逻辑（sidecar 模式），两边靠管道说话。
+我刻意没碰任何工具和 core 的契约，改动只在入口这一侧，
+这样原来的 tkinter 界面照常用，功能一点不受影响。
+要兼容 Win7 的 Python 3.8，所以类型标注我不用 PEP604 和新版内建泛型。
 """
 import json
 import logging
@@ -15,32 +16,32 @@ from typing import Any, Dict, List, Optional, TextIO
 
 logger = logging.getLogger(__name__)
 
-CONTROL = "__control__"  # 控制消息 type，区别于工具的 7 种业务消息
+CONTROL = "__control__"  # 我给控制消息留的 type，跟工具那 7 种业务消息区分开
 
 
 class _SafeEncoder(json.JSONEncoder):
-    """序列化兜底：不可序列化对象降级为类型标记，绝不因单条消息崩掉协议流。"""
+    """序列化兜底：遇到塞不进 JSON 的对象我就标个类型，不让一条消息把整条协议流带崩。"""
 
     def default(self, obj: Any) -> Any:
         if isinstance(obj, Enum):
             return obj.value
-        # matplotlib Figure 等进程内对象：本阶段仅保证不崩，数据化见后续 B4
+        # Figure 这类只活在进程里的对象我先标一下保命，真正的数据化交给 chart_data 去做
         return {"__unserializable__": "%s.%s" % (type(obj).__module__, type(obj).__name__)}
 
 
 def encode_line(msg: Dict[str, Any]) -> str:
-    # ensure_ascii=True：协议线永远纯 ASCII（中文转 \uXXXX）。
-    # Windows 上 Python stdout 默认 GBK，非转义中文会被编成 GBK 字节，
-    # Rust 按 UTF-8 读就成了乱码/方块（真机踩过）。转义后任何编码都安全，
-    # serde_json 解析时自动还原 Unicode。
+    # 我开 ensure_ascii=True，让协议线上只跑 ASCII，中文一律转成 \uXXXX。
+    # 这个坑是真机上踩出来的：Windows 的 Python stdout 默认按 GBK 编码，
+    # 中文出去就是 GBK 字节，Rust 拿 UTF-8 一读全是方块和怪字。
+    # 转成转义序列后不管对面什么编码都安全，serde_json 解析时自己会还原回中文。
     return json.dumps(msg, ensure_ascii=True, cls=_SafeEncoder)
 
 
 def prepare_for_bridge(msg: Dict[str, Any]) -> Dict[str, Any]:
-    """写出前把 chart 消息里的 Figure/render（不可跨进程）替换为结构化 chartdata。
+    """写出前，我把 chart 消息里过不了进程的 Figure/render 换成结构化的 chartdata。
 
-    原工具与原 tkinter UI 完全不动：Figure 仍照常生成；只有 bridge 输出流改成数据。
-    其它消息类型原样返回。
+    工具和原来的 tkinter 界面我都不碰，Figure 还是照常生成，
+    只是 bridge 这条输出流改成了数据。别的消息类型我原样放行。
     """
     if not isinstance(msg, dict) or msg.get("type") != "chart":
         return msg
@@ -54,18 +55,18 @@ def prepare_for_bridge(msg: Dict[str, Any]) -> Dict[str, Any]:
     if data is not None:
         clean["chartdata"] = data
     else:
-        clean["chartdata_unavailable"] = True  # 提示 Rust 端该图无法数据化
+        clean["chartdata_unavailable"] = True  # 图数据化不了我就告诉 Rust 一声，别让它干等
     return {"type": "chart", "payload": clean}
 
 
 class BridgeRunner:
-    """消费 TaskEngine 的消息队列，逐行写到 out；可选监听 stdin 的 cancel 指令。"""
+    """我用它把任务引擎的消息队列掏出来逐行写到 out，顺便监听 stdin 有没有 cancel。"""
 
     def __init__(self, engine, out: Optional[TextIO] = None,
                  cancel_fd: Optional[TextIO] = None):
         self.engine = engine
         self.out = out if out is not None else sys.stdout
-        self.cancel_fd = cancel_fd  # None 表示不启用 stdin 监听
+        self.cancel_fd = cancel_fd  # 传 None 我就不管 stdin 了
 
     def _emit_line(self, msg: Dict[str, Any]) -> None:
         try:
@@ -97,7 +98,7 @@ class BridgeRunner:
                 self.engine.cancel()
 
     def run(self, timeout: float = 3600.0) -> int:
-        """跑完整条消息流，返回进程退出码。终态通过控制消息回报。"""
+        """我把整条消息流跑到结束，返回退出码，最后用一条控制消息把终态报出去。"""
         from core.exit_codes import CLI_OK, CLI_PARTIAL, CLI_FAILED
         from core.task_engine import RUNNING, CANCELLING, SUCCEEDED, PARTIAL
 
@@ -109,14 +110,14 @@ class BridgeRunner:
         while self.engine.state in (RUNNING, CANCELLING) and time.time() < deadline:
             self.engine.poll(self._emit_line)
             time.sleep(0.02)
-        self.engine.poll(self._emit_line)  # 收尾排空
+        self.engine.poll(self._emit_line)  # 收尾再排一次，别把最后几条消息落下
 
         state = self.engine.state
         if state == SUCCEEDED:
             code = CLI_OK
         elif state == PARTIAL:
             code = CLI_PARTIAL
-        else:  # FAILED / CANCELLED / 其它
+        else:  # 失败、取消或其它状态我都当失败处理
             code = CLI_FAILED
 
         self._emit_line({
@@ -134,15 +135,15 @@ class BridgeRunner:
 
 
 def export_manifest(reg, app_version: str) -> Dict[str, Any]:
-    """导出工具清单（含全部 ParamSpec 字段），供 Rust 端渲染工具树与表单。"""
+    """我把工具清单连同每个 ParamSpec 字段一起导出去，Rust 靠它画工具树和表单。"""
     from core.registry import CATEGORY_ORDER
 
     tools: List[Dict[str, Any]] = []
     for t in reg.tools:
         params = []
         for p in (getattr(t, "params", None) or []):
-            # options_provider 是 callable，不可序列化；用静态 options 兜底。
-            # dynamic_options 标记告诉 Rust UI：切换到本工具时调 param_options 拉取。
+            # options_provider 是个函数，塞不进 JSON，我先用静态 options 顶着。
+            # 再挂个 dynamic_options 标记，Rust 切到这个工具时会自己去调 param_options 拉真选项。
             params.append({
                 "key": p.key, "label": p.label, "type": p.type,
                 "required": bool(p.required),

@@ -1,6 +1,6 @@
-//! Windows 目标下的 egui 主界面。
-//! 复用 Python 逻辑层：启动即读 manifest，运行工具即 spawn `--bridge` 子进程。
-//! 覆盖对账清单 UI 层 U1-U10 / U20 / U21；U11 图表、U13 扫描可视化在 B4 数据化后接入。
+//! 这是 Windows 上那套 egui 界面。
+//! 干活的还是 Python 那层：一启动我就去读清单，点运行就拉个 `--bridge` 子进程出来。
+//! 对账清单里 UI 那部分（U1-U10、U20、U21）都在这了，图表和网段扫描是后来数据化做好才补上的。
 use network_toolkit_ui::bridge::{call_action, load_manifest, run_action, BridgeEvent, BridgeSession};
 use network_toolkit_ui::model::{
     ChartData, ControlInfo, CredItem, DailyConfig, DeepInfo, HostScanPayload, Manifest, ParamSpec,
@@ -28,10 +28,10 @@ pub fn run() {
     .expect("GUI 启动失败");
 }
 
-/// 加载 CJK 字体（微软雅黑/宋体），否则 egui 默认字体显示中文为方块。
-/// 只做一次，字体定义在 App::new 里通过 ctx 设置。
+/// 我把中文字体装上（微软雅黑、宋体），不然 egui 默认字体画中文全是方块。
+/// 这事我只干一次，字体定义在 App::new 里通过 ctx 设好。
 fn configure_fonts_once() {
-    // 实际设置在 MainApp::new 的 ctx 上完成，这里保留扩展点。
+    // 真正设字体是在 MainApp::new 的 ctx 上，这儿我先留个口子。
 }
 
 fn install_cjk_font(ctx: &egui::Context) {
@@ -98,7 +98,7 @@ impl FormValue {
     }
 }
 
-/// 网段扫描状态（U13）：16×16 格 + 深度扫描详情。
+/// 网段扫描那块的状态：16×16 的格子加上点开后的深度扫描详情。
 #[derive(Default)]
 struct HostScanState {
     ips: Vec<String>,                          // 本次扫描目标
@@ -111,7 +111,7 @@ struct HostScanState {
     detail: Option<DeepInfo>,
 }
 
-/// 定时设置窗口状态（U14）：编辑每日流水线配置。
+/// 定时设置那个窗口的状态，我在里头编辑每天要跑的那串任务。
 #[derive(Default)]
 struct DailyDialogState {
     open: bool,
@@ -119,7 +119,7 @@ struct DailyDialogState {
     msg: String,
 }
 
-/// 定时总览窗口状态（U15）。
+/// 定时总览窗口的状态。
 #[derive(Default)]
 struct ScheduleDialogState {
     open: bool,
@@ -128,7 +128,7 @@ struct ScheduleDialogState {
     msg: String,
 }
 
-/// 凭证管理窗口状态（U16）。密码只填不回显。
+/// 凭证管理窗口的状态。密码我只让人填进去，绝不回显出来。
 #[derive(Default)]
 struct CredentialDialogState {
     open: bool,
@@ -140,7 +140,7 @@ struct CredentialDialogState {
     msg: String,
 }
 
-/// 历史结果窗口状态（U17）。
+/// 历史结果那个窗口的状态。
 #[derive(Default)]
 struct HistoryDialogState {
     open: bool,
@@ -162,19 +162,19 @@ impl Default for HistoryItem {
 }
 
 struct MainApp {
-    // 环境与清单
+    // 运行环境和工具清单
     python: String,
     app_dir: String,
     manifest: Option<Manifest>,
     manifest_error: Option<String>,
-    // 选择状态
+    // 当前选中了什么
     selected: Option<String>,
     forms: HashMap<String, HashMap<String, FormValue>>,
-    // 动态选项（U5）：key = "tool_id/param_key" -> [(label, value)]
+    // 动态选项（U5）：我用 "工具id/参数key" 当键，存着 [(显示文字, 真实值)]
     dyn_options: HashMap<String, Vec<(String, String)>>,
     dyn_pending: HashSet<String>,
     dyn_rxs: Vec<Receiver<(String, Vec<(String, String)>)>>,
-    // 运行会话与结果
+    // 跑着的会话和出来的结果
     session: Option<BridgeSession>,
     result_cols: Vec<String>,
     result_rows: Vec<Vec<String>>,
@@ -185,7 +185,7 @@ struct MainApp {
     daily_dlg: DailyDialogState,
     schedule_dlg: ScheduleDialogState,
     cred_dlg: CredentialDialogState,
-    // 结果表增强（U6/U17）
+    // 结果表那些增强：排序、筛选、导出、历史
     sort_col: Option<usize>,
     sort_asc: bool,
     filter_text: String,
@@ -196,7 +196,7 @@ struct MainApp {
     progress: (i64, i64, String),
     control: Option<ControlInfo>,
     active_tab: String,
-    // 外观
+    // 外观相关的状态
     dark: bool,
     wip_notice: Option<String>,
 }
@@ -205,7 +205,7 @@ impl MainApp {
     fn new() -> Self {
         let python = std::env::var("NT_PYTHON").unwrap_or_else(|_| "python.exe".into());
         let app_dir = std::env::var("NT_APP_DIR").unwrap_or_else(|_| {
-            // 默认：exe 在 <repo>/rust-ui/target/... 时向上找仓库根；打包后与 exe 同目录
+            // 默认这么找：exe 还在 <repo>/rust-ui/target/... 里时就往上摸到仓库根，打包好了就跟 exe 放一块
             let exe = std::env::current_exe().ok();
             let dir = exe
                 .and_then(|p| p.parent().map(|x| x.to_path_buf()))
@@ -249,7 +249,7 @@ impl MainApp {
         app
     }
 
-    /// spawn `python --list-tools-json` 读取工具清单（保住「丢文件即接入」）。
+    /// 我拉起 `python --list-tools-json` 把工具清单读回来（这样丢个 .py 进来就自动接入）。
     fn load_manifest(&mut self) {
         match load_manifest(&self.python, &self.app_dir) {
             Ok(m) => self.manifest = Some(m),
@@ -332,7 +332,7 @@ impl MainApp {
         }
     }
 
-    /// 应用一条 hostscan 消息到网格状态。
+    /// 我把一条 hostscan 消息吃到格子状态里去。
     fn apply_hostscan(&mut self, h: HostScanPayload) {
         match h.action.as_str() {
             "targets" => {
@@ -359,7 +359,7 @@ impl MainApp {
         }
     }
 
-    /// 点击存活格：spawn 一次性 deep_scan 进程，异步收结果。
+    /// 点了活着的格子，我就单独拉一个 deep_scan 进程，结果异步回来。
     fn start_deep_scan(&mut self, ip: String, ttl: i64) {
         self.hostscan.scanning = Some(ip.clone());
         self.hostscan.detail_ip = ip.clone();
@@ -379,7 +379,7 @@ impl MainApp {
         }
     }
 
-    /// 每帧 drain 深度扫描独立进程的事件。
+    /// 每帧我把深度扫描那个独立进程的事件抽干净。
     fn drain_deep_events(&mut self) {
         let events = self.deep_rx.as_ref().map(|rx| {
             let mut out = Vec::new();
@@ -402,10 +402,10 @@ impl MainApp {
         if finished { self.deep_rx = None; }
     }
 
-    // ---- 动态选项（U5）：options_provider 参数经 param_options action 拉取 ----
+    // ---- 动态选项（U5）：带 options_provider 的参数，走 param_options 去要 ----
 
-    /// 后台线程调 `--bridge-action param_options`，结果回 UI 帧合并。
-    /// 拉取失败缓存空列表，避免每帧重试；用户可点 ⟳ 手动刷新。
+    /// 我扔个后台线程去调 `--bridge-action param_options`，拿回来的结果在界面帧里合并。
+    /// 拉失败我就先缓存个空列表，省得每帧都去试；要重来用户点那个 ⟳ 就行。
     fn fetch_dyn_options(&mut self, tool_id: String, key: String) {
         let mk = format!("{}/{}", tool_id, key);
         if self.dyn_pending.contains(&mk) { return; }
@@ -439,7 +439,7 @@ impl MainApp {
         });
     }
 
-    /// 每帧收编已完成的后台拉取结果。
+    /// 每帧把后台拉完的结果收编进来。
     fn drain_dyn_options(&mut self) {
         if self.dyn_rxs.is_empty() { return; }
         let mut done: Vec<(String, Vec<(String, String)>)> = Vec::new();
@@ -454,7 +454,7 @@ impl MainApp {
         }
     }
 
-    // ---- 定时 / 凭证管理（U14/U15/U16）----
+    // ---- 定时和凭证这两个管理窗口 ----
     fn load_daily_config(&mut self) {
         match call_action(&self.python, &self.app_dir, "daily_config_get", &[]) {
             Ok(v) => {
@@ -551,7 +551,7 @@ impl MainApp {
         self.cred_dlg.msg = msg;
     }
 
-    // ---- 结果表增强（U6/U17）----
+    // ---- 结果表的排序、筛选、导出、历史 ----
     fn load_history(&mut self) {
         let tool_id = self.selected.clone().unwrap_or_default();
         let params = vec![("tool_id".to_string(), tool_id)];
@@ -631,8 +631,8 @@ impl MainApp {
                         self.result_rows.push(RawMessage::row_to_strings(&r.row));
                     } else if let Some(c) = m.as_chart() {
                         if let Some(data) = c.chartdata {
-                            // 实时图（ping 有 key）：同 key 替换，实现「长出来」的刷新效果；
-                            // 静态图（crc_trend key 为空）：追加。
+                            // ping 那种实时图带 key，同 key 我就替换掉，看着像一点点长出来；
+                            // crc_trend 那种静态图 key 是空的，我就往后追加。
                             if !data.key.is_empty() {
                                 if let Some(pos) = self.charts.iter().position(|x| x.key == data.key) {
                                     self.charts[pos] = data;
@@ -676,12 +676,12 @@ impl eframe::App for MainApp {
         self.drain_deep_events();
         self.drain_dyn_options();
 
-        // ===== 数据先行：把闭包要读的数据 clone 成局部量，闭包内不持有 &self =====
+        // ===== 先把数据备好：闭包里要读的我都 clone 成局部的，闭包里就不攥着 &self 了 =====
         let python_label = self.python.clone();
         let dark = self.dark;
         let running = self.running();
         let manifest_err = self.manifest_error.clone();
-        // 工具树：[(category, id, name, wip, selected)]
+        // 工具树我摆成 [(分类, id, 名字, 开发中, 是否选中)]
         let mut tree: Vec<(String, String, String, bool, bool)> = Vec::new();
         if let Some(m) = &self.manifest {
             let mut cats: Vec<String> = m.category_order.clone();
@@ -698,7 +698,7 @@ impl eframe::App for MainApp {
         let has_manifest = self.manifest.is_some();
         let tool = self.tool().cloned(); // Option<Tool> 局部所有权
 
-        // 意图（闭包内只写，闭包外统一执行）
+        // 意图我先记下来：闭包里只管写，真要执行统一挪到闭包外
         let mut want_select: Option<String> = None;
         let mut want_retry = false;
         let mut want_run = false;
@@ -714,7 +714,7 @@ impl eframe::App for MainApp {
         let mut want_sort: Option<usize> = None;
         let mut want_export = false;
         let mut want_history = false;
-        // 表单局部值：[(key, ParamSpec, FormValue, enabled)]
+        // 表单的局部值：[(参数key, 规格, 当前值, 是否启用)]
         let mut form_local: Vec<(String, ParamSpec, FormValue, bool)> = Vec::new();
         if let Some(t) = &tool {
             let keys: Vec<String> = t.params.iter().map(|p| p.key.clone()).collect();
@@ -728,7 +728,7 @@ impl eframe::App for MainApp {
             }
         }
         let form_tool_id = tool.as_ref().map(|t| t.id.clone());
-        // 动态选项（U5）：选中带 options_provider 的参数时后台拉取（只拉一次，⟳ 可重拉）
+        // 动态选项（U5）：选到带 options_provider 的参数我就让后台去拉，只拉一次，⟳ 能重来
         if let Some(t) = &tool {
             for p in &t.params {
                 if p.dynamic_options {
@@ -741,11 +741,11 @@ impl eframe::App for MainApp {
         }
         let dyn_local = self.dyn_options.clone();
 
-        // ===== 顶部栏：品牌 + 工具按钮 + 状态胶囊 =====
+        // ===== 顶栏：品牌、工具按钮、状态胶囊 =====
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                // 品牌区：琥珀色块 + 名称 + 版本角标
+                // 品牌区我摆了块琥珀色、名字，还有个版本角标
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
                 let accent = crate::theme::accent(dark);
                 ui.painter().rect(rect, egui::Rounding::same(6.0), accent, egui::Stroke::NONE);
@@ -766,7 +766,7 @@ impl eframe::App for MainApp {
                 ui.separator();
                 ui.label(egui::RichText::new(format!("Python: {}", python_label)).small().weak());
 
-                // 状态胶囊（右对齐）：色点 + 文案
+                // 状态胶囊我靠右放，一个色点配一句文案
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (pill_bg, dot, label) = if running {
                         (egui::Color32::from_rgba_unmultiplied(232, 184, 77, 40),
@@ -792,7 +792,7 @@ impl eframe::App for MainApp {
             ui.add_space(6.0);
         });
 
-        // ===== 左侧工具树：分类标题 + 选中侧边强调条 + wip 徽标 =====
+        // ===== 左边工具树：分类小标题、选中项的侧边强调条、开发中徽标 =====
         egui::SidePanel::left("tools").default_width(230.0).show(ctx, |ui| {
             ui.add_space(4.0);
             ui.heading("工具");
@@ -808,7 +808,7 @@ impl eframe::App for MainApp {
                         if !seen_cats.contains(cat) {
                             seen_cats.push(cat.clone());
                             ui.add_space(8.0);
-                            // 分类标题：小号弱化 + 左对齐，不与工具项抢视觉
+                            // 分类标题我用小字、弱化、靠左，别跟底下的工具项抢眼
                             ui.label(egui::RichText::new(cat).size(11.5).strong().color(crate::theme::txt2(dark)));
                             ui.add_space(2.0);
                             render_tree_items(ui, &tree, cat, &mut want_select);
@@ -820,10 +820,10 @@ impl eframe::App for MainApp {
             });
         });
 
-        // ===== 中央区 =====
+        // ===== 中间这块 =====
         egui::CentralPanel::default().show(ctx, |ui| {
             let Some(t) = &tool else {
-                // 空状态：图标 + 引导文案，不是干巴巴一行字
+                // 没选工具时我放个图标加一句引导，不摆一行干巴巴的字
                 ui.centered_and_justified(|ui| {
                     ui.vertical_centered(|ui| {
                         let size = 48.0;
@@ -838,7 +838,7 @@ impl eframe::App for MainApp {
                 });
                 return;
             };
-            // 标题区：名称 + 版本角标 + 描述
+            // 标题区我放名字、版本角标和描述
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&t.name).size(18.0).strong());
                 if !t.version.is_empty() {
@@ -851,7 +851,7 @@ impl eframe::App for MainApp {
             ui.add_space(4.0);
             ui.separator();
 
-            // 参数表单（Schema 驱动）
+            // 参数表单直接照着清单里的 schema 画
             let tid = form_tool_id.clone().unwrap_or_default();
             egui::Grid::new("form").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 for (key, spec, val, enabled) in form_local.iter_mut() {
@@ -904,7 +904,7 @@ impl eframe::App for MainApp {
                         egui::pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0 - 1.0),
                         galley, color);
                     if active {
-                        // 激活项：底部琥珀条
+                        // 选中的标签我在底下压一条琥珀色
                         let bar = egui::Rect::from_min_size(
                             egui::pos2(rect.left() + 4.0, rect.bottom() - 2.5),
                             egui::vec2(rect.width() - 8.0, 2.5));
@@ -920,7 +920,7 @@ impl eframe::App for MainApp {
             let cols = if self.result_cols.is_empty() {
                 (1..=self.result_rows.first().map(|r| r.len()).unwrap_or(1)).map(|i| format!("列{}", i)).collect::<Vec<_>>()
             } else { self.result_cols.clone() };
-            // 筛选 + 排序（U6）：只在内存里处理展示，不改原始数据（导出也用原始行）
+            // 筛选和排序（U6）我只在内存里动展示，原始数据不碰，导出也用原始行
             let filter_lc = self.filter_text.trim().to_lowercase();
             let mut view_rows: Vec<Vec<String>> = if filter_lc.is_empty() {
                 self.result_rows.clone()
@@ -933,7 +933,7 @@ impl eframe::App for MainApp {
                 view_rows.sort_by(|a, b| {
                     let av = a.get(ci).map(|s| s.as_str()).unwrap_or("");
                     let bv = b.get(ci).map(|s| s.as_str()).unwrap_or("");
-                    // 数值列按数值比，否则按字符串
+                    // 数值列我就按数字比大小，别的列按字符串比
                     let ord = match (av.parse::<f64>(), bv.parse::<f64>()) {
                         (Ok(x), Ok(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
                         _ => av.cmp(bv),
@@ -965,7 +965,7 @@ impl eframe::App for MainApp {
             });
         });
 
-        // 定时 / 凭证窗口（U14/U15/U16）：渲染只改 state 与记录意图，实际操作在外层执行
+        // 定时和凭证窗口：画界面时我只改状态和记意图，真动手放外层做
         let mut want_save_daily = false;
         let mut sched_op: Option<(String, String, String, bool)> = None; // (op,key,at,enabled)
         let mut want_save_cred = false;
@@ -976,7 +976,7 @@ impl eframe::App for MainApp {
         let mut want_load_history: Option<String> = None;
         render_history_window(ctx, &mut self.history_dlg, &mut want_load_history);
 
-        // wip 提示
+        // 开发中工具的提示
         if let Some(name) = self.wip_notice.clone() {
             egui::Window::new("功能开发中").collapsible(false).resizable(false).show(ctx, |ui| {
                 ui.label(format!("「{}」功能还在开发中，敬请期待。", name));
@@ -984,7 +984,7 @@ impl eframe::App for MainApp {
             });
         }
 
-        // ===== 统一执行意图 =====
+        // ===== 到这儿把记下的意图统一执行掉 =====
         if want_toggle_theme { self.dark = !self.dark; }
         if want_retry { self.load_manifest(); }
         if want_open_daily { self.daily_dlg.open = true; self.load_daily_config(); }
@@ -1010,7 +1010,7 @@ impl eframe::App for MainApp {
         }
         if want_run { self.start_run(); }
         if want_cancel { self.cancel_run(); }
-        // 把局部表单值写回 self.forms
+        // 画完把表单的局部值写回 self.forms
         if let Some(id) = form_tool_id {
             let form = self.forms.entry(id).or_default();
             for (key, _, val, _) in form_local {
@@ -1031,7 +1031,7 @@ fn tab_label(tab: &str) -> String {
     }
 }
 
-/// enabled_when 本地判定：从 form 局部值里取条件字段，避免借用 self。
+/// enabled_when 我在本地判：从表单局部值里取条件字段，这样不用去借 self。
 fn enabled_when_local(p: &ParamSpec, _keys: &[String], form: &HashMap<String, FormValue>) -> bool {
     let Some(cond) = &p.enabled_when else { return true; };
     let key = cond.get("key").and_then(|v| v.as_str()).unwrap_or("");
@@ -1048,8 +1048,8 @@ fn enabled_when_local(p: &ParamSpec, _keys: &[String], form: &HashMap<String, Fo
     }
 }
 
-/// 工具树某一分类下的条目渲染；点击只记录 id，实际选择在外层执行。
-/// 选中项：左侧 3px 琥珀强调条 + 选区底色（视觉锚点）；wip 项：右侧小徽标。
+/// 我把工具树某个分类下的条目画出来；点一下我只记 id，真选中放外层做。
+/// 选中的我在左边画条 3px 的琥珀竖线，再铺层底色当视觉锚点；开发中的右边挂个小徽标。
 fn render_tree_items(
     ui: &mut egui::Ui,
     tree: &[(String, String, String, bool, bool)],
@@ -1067,7 +1067,7 @@ fn render_tree_items(
                 egui::Rounding::same(4.0), ui.visuals().faint_bg_color, egui::Stroke::NONE);
         }
         if *selected {
-            // 选中：强调条 + 半透明选区底
+            // 选中的：左边强调条加半透明底
             let bar = egui::Rect::from_min_size(
                 egui::pos2(rect.left(), rect.top() + 3.0),
                 egui::vec2(3.0, rect.height() - 6.0));
@@ -1078,7 +1078,7 @@ fn render_tree_items(
                     crate::theme::accent(dark).r(), crate::theme::accent(dark).g(),
                     crate::theme::accent(dark).b(), 26));
         }
-        // 名称（wip 弱化）
+        // 名字（开发中我就画淡点）
         let text_color = if *wip {
             ui.visuals().weak_text_color()
         } else {
@@ -1092,7 +1092,7 @@ fn render_tree_items(
             text_color,
         );
         if *wip {
-            // 「开发中」徽标：右侧胶囊
+            // 「开发中」徽标我做成右边一个小胶囊
             let label = "开发中";
             let font = egui::FontId::proportional(10.0);
             let galley = ui.painter().layout_no_wrap(label.to_owned(), font, egui::Color32::PLACEHOLDER);
@@ -1117,8 +1117,8 @@ fn self_progress(p: &(i64, i64, String)) -> (i64, i64, String) {
     (p.0, p.1, p.2.clone())
 }
 
-/// 参数控件渲染（纯函数，不碰 self）。返回 true 表示请求刷新动态选项。
-/// 动态选项（U5）：下拉显示 label、提交 value（与 form_builder 的 _choice_map 语义一致）。
+/// 画一个参数的控件，我写成纯函数，不碰 self。返回 true 就是让我去刷新动态选项。
+/// 动态选项（U5）的下拉我显示 label、提交 value，跟 form_builder 的 _choice_map 一个意思。
 fn render_param(
     ui: &mut egui::Ui,
     p: &ParamSpec,
@@ -1141,12 +1141,12 @@ fn render_param(
         "choice" | "combo" => {
             if let FormValue::Choice(s) = val {
                 if !opts.is_empty() {
-                    // 静态选项：label 即值
+                    // 静态选项里显示的字就是值本身
                     egui::ComboBox::from_id_source(&p.key).selected_text(s.as_str()).show_ui(ui, |ui| {
                         for o in &opts { if ui.selectable_label(s == o, o).clicked() { *s = o.clone(); } }
                     });
                 } else if let Some(dopts) = dyn_opts.filter(|o| !o.is_empty()) {
-                    // 动态选项：显示 label，存 value
+                    // 动态选项我显示 label，实际存的是 value
                     let cur_label = dopts.iter().find(|(_, v)| v == s)
                         .map(|(l, _)| l.clone()).unwrap_or_else(|| s.clone());
                     egui::ComboBox::from_id_source(&p.key).selected_text(cur_label).show_ui(ui, |ui| {
@@ -1158,7 +1158,7 @@ fn render_param(
                         .show_ui(ui, |ui| { ui.label("（选项加载中…）"); });
                 }
                 if p.dynamic_options {
-                    // 历史缓存预热完成后重拉（对应 refresh_dynamic_options）
+                    // 历史缓存预热好了就重拉一次（对应原来的 refresh_dynamic_options）
                     if ui.small_button("⟳").on_hover_text("重新拉取选项（历史数据预热完成后点击）").clicked() {
                         return true;
                     }
@@ -1213,8 +1213,8 @@ fn render_summary(ui: &mut egui::Ui, ctrl: &Option<ControlInfo>) {
     } else { ui.label("暂无汇总"); }
 }
 
-/// 图表页（U11/U12）：按 chartdata 渲染网格卡片。
-/// line 用 egui_plot（原生悬浮取值/放大）；bar 用原生带色条（稳定跨版本）。
+/// 图表页：我按 chartdata 画成一张张网格卡片。
+/// line 走 egui_plot，悬浮取值和框选放大都是它自带的；bar 我用带颜色的条画，这样跨版本稳。
 fn render_charts(ui: &mut egui::Ui, charts: &[ChartData]) {
     if charts.is_empty() {
         ui.centered_and_justified(|ui| {
@@ -1222,7 +1222,7 @@ fn render_charts(ui: &mut egui::Ui, charts: &[ChartData]) {
         });
         return;
     }
-    // 多图：每行一张卡片，留出窄屏可读性
+    // 图多的时候我一行放一张，窄屏也看得清
     for (i, c) in charts.iter().enumerate() {
         ui.push_id(format!("chart_{}_{}", c.key, i), |ui| {
             egui::Frame::none()
@@ -1240,7 +1240,7 @@ fn render_charts(ui: &mut egui::Ui, charts: &[ChartData]) {
                         "line" => render_line_chart(ui, c),
                         "bar" => render_bar_chart(ui, c),
                         "notice" => {
-                            // 提示卡（历史数据不足 / 暂无数据）：居中显示文字，不用坐标轴
+                            // 提示卡（历史不够或没数据）我把字居中摆着，不上坐标轴
                             ui.vertical_centered(|ui| {
                                 for (i, line) in c.lines.iter().enumerate() {
                                     if i == 0 {
@@ -1259,7 +1259,7 @@ fn render_charts(ui: &mut egui::Ui, charts: &[ChartData]) {
     }
 }
 
-/// 折线图（ping 延迟走势 / crc 走势对比）：egui_plot 原生支持悬浮取值与框选放大。
+/// 折线图（ping 的延迟走势、crc 的多接口对比）我用 egui_plot 画，悬浮取值和框选放大它原生就支持。
 fn render_line_chart(ui: &mut egui::Ui, c: &ChartData) {
     if c.series.is_empty() {
         ui.label("（无数据点）");
@@ -1295,7 +1295,7 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData) {
                         .width(2.0),
                 );
             }
-            // 每日 diff + 累计第二条线（crc_trend 走势图）
+            // crc_trend 走势图里，每日 diff 之外我再补一条累计线
             if !c.secondary.is_empty() {
                 let pts: Vec<[f64; 2]> = c.secondary.iter().enumerate()
                     .map(|(i, v)| [i as f64, *v]).collect();
@@ -1313,7 +1313,7 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData) {
     }
 }
 
-/// 条形图（crc_trend 排行 / ping 丢包率）：原生带色条 + 悬浮 note。
+/// 条形图（crc_trend 排行、ping 丢包率）我用带色条画，悬浮能看 note。
 fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
     if c.labels.is_empty() {
         ui.label("（无数据）");
@@ -1326,7 +1326,7 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
         let val = c.values.get(i).copied().unwrap_or(0.0);
         let note = c.notes.get(i).cloned().unwrap_or_default();
         let frac = (val.abs() / max_abs).min(1.0) as f32;
-        // 值<=0 用绿色（CRC 回落），否则红色（增长）
+        // 值小于等于 0 我画绿（CRC 回落了），大于 0 画红（涨了）
         let color = if val <= 0.0 {
             crate::theme::OK
         } else {
@@ -1344,7 +1344,7 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
             }
         });
     }
-    // 纵向 + 累计第二序列：也用 egui_plot 补充一条对比线
+    // 纵向图带累计第二条序列时，我也拿 egui_plot 补一条对比线
     if !c.secondary.is_empty() {
         ui.separator();
         let pts: Vec<[f64; 2]> = c.secondary.iter().enumerate()
@@ -1365,7 +1365,7 @@ fn fmt_num(v: f64) -> String {
     if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{:.2}", v) }
 }
 
-/// 网段扫描标签页（U13）：16×16 网格 + 图例 + SMB 开关 + 深度扫描详情。
+/// 网段扫描那一页：16×16 的格子、图例、SMB 开关，再加深度扫描的详情。
 fn render_hostscan(
     ui: &mut egui::Ui,
     hs: &HostScanState,
@@ -1379,7 +1379,7 @@ fn render_hostscan(
         });
         return;
     }
-    // 顶部：统计 + SMB 开关 + 图例
+    // 顶上我放统计数、SMB 开关和图例
     ui.horizontal_wrapped(|ui| {
         ui.strong(format!("扫描 {} 个IP：存活 {} / 离线 {} / 已处理 {}",
             hs.total, hs.alive, hs.dead, hs.cells.len()));
@@ -1403,7 +1403,7 @@ fn render_hostscan(
     });
     ui.separator();
 
-    // 网格（左） + 详情（右），2:1
+    // 左边格子、右边详情，我按 2:1 分
     ui.horizontal_top(|ui| {
         let grid_w = ui.available_width() * 0.62;
         ui.allocate_ui_with_layout(
@@ -1457,7 +1457,7 @@ fn render_hostscan(
     });
 }
 
-/// 深度扫描详情面板：主机信息卡 + 服务徽章 + 端口列表（对齐原 Python 展示）。
+/// 深度扫描详情这一块：主机信息卡、服务徽章、端口列表，展示的东西跟原 Python 那版对齐。
 fn render_scan_detail(ui: &mut egui::Ui, hs: &HostScanState) {
     ui.strong("主机详情");
     if let Some(ip) = &hs.scanning {
@@ -1481,7 +1481,7 @@ fn render_scan_detail(ui: &mut egui::Ui, hs: &HostScanState) {
         ui.colored_label(crate::theme::ERR, &info.error);
     }
     ui.separator();
-    // 服务徽章（常见端口）
+    // 服务徽标，按常见端口认出来的
     const BADGES: [(i64, &str); 12] = [
         (22, "SSH"), (3389, "RDP"), (5900, "VNC"), (21, "FTP"),
         (23, "Telnet"), (512, "Rlogin"), (80, "HTTP"), (443, "HTTPS"),
@@ -1519,7 +1519,7 @@ fn render_scan_detail(ui: &mut egui::Ui, hs: &HostScanState) {
     }
 }
 
-/// 常见端口 → 服务名（对齐 infra/host_scan.py common_service 常用项）。
+/// 常见端口对应服务名，我照着 infra/host_scan.py 里 common_service 那些常用项来。
 fn common_service(port: i64) -> &'static str {
     match port {
         20 => "FTP-DATA", 21 => "FTP", 22 => "SSH", 23 => "Telnet", 25 => "SMTP",
@@ -1534,7 +1534,7 @@ fn common_service(port: i64) -> &'static str {
     }
 }
 
-/// 定时设置窗口（U14）：编辑每日流水线配置，保存走 Python。
+/// 定时设置窗口：我在里头编辑每天的流水线配置，保存还是交给 Python。
 fn render_daily_window(ctx: &egui::Context, st: &mut DailyDialogState, want_save: &mut bool) {
     if !st.open { return; }
     egui::Window::new("定时任务设置")
@@ -1563,7 +1563,7 @@ fn render_daily_window(ctx: &egui::Context, st: &mut DailyDialogState, want_save
         });
 }
 
-/// 定时总览窗口（U15）：列出所有定时任务，支持立即运行/删除/改时间。
+/// 定时总览窗口：我列出所有定时任务，能立即跑、删掉、改时间。
 fn render_schedule_window(
     ctx: &egui::Context,
     st: &mut ScheduleDialogState,
@@ -1610,7 +1610,7 @@ fn render_schedule_window(
         });
 }
 
-/// 凭证管理窗口（U16）：列表 + 新增/编辑/删除。密码只填不回显。
+/// 凭证管理窗口：列表加增删改；密码只让填，不回显。
 fn render_credential_window(
     ctx: &egui::Context,
     st: &mut CredentialDialogState,
@@ -1670,7 +1670,7 @@ fn render_credential_window(
         });
 }
 
-/// 结果表面板（U6/U17）：筛选框 + 排序表头 + 导出 + 历史入口。
+/// 结果表面板：筛选框、能点的排序表头、导出按钮，还有个历史入口。
 fn render_result_panel(
     ui: &mut egui::Ui,
     cols: &[String],
@@ -1733,7 +1733,7 @@ fn render_result_panel(
     });
 }
 
-/// 历史结果窗口（U17）：列出历史批次，点击加载覆盖当前结果表。
+/// 历史结果窗口：我列出以前那些批次，点一下就加载进来盖掉当前结果表。
 fn render_history_window(
     ctx: &egui::Context,
     st: &mut HistoryDialogState,

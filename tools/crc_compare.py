@@ -87,7 +87,7 @@ def build_compact_from_excel(path):
     import pandas as pd
     df = pd.read_excel(str(path))
     # 空单元格（差值没超 1000 的行备注为空）会被 pandas 读成 NaN，
-    # 且 NaN 是真值，`or ""` 拦不住 —— 不清掉界面上会显示成 "nan"
+    # 且 NaN 是真值，`or ""` 拦不住，不清掉界面上会显示成 "nan"
     df = df.fillna("")
     if "CRC差值" not in df.columns:
         return [], 0, 0

@@ -29,7 +29,7 @@ class ParamSpec:
     options_provider: Optional[Callable[[], List[Dict[str, str]]]] = None
     # 条件启用：{控制参数 key: [允许的 value, ...]}。
     # 当控制参数当前值不在允许列表里，本参数控件置灰不可操作。
-    # 只影响界面，不影响 get_values() —— 工具自己按控制参数取用对应字段。
+    # 只影响界面，不影响 get_values()，工具自己按控制参数取用对应字段。
     enabled_when: Optional[Dict[str, List[str]]] = None
     # 跨列显示：占几列（1 = 常规）。
     # 内容很长、又没法拆成多个框的输入（如「主机/IP 列表」要塞好几串 IP）用它，
@@ -73,7 +73,7 @@ class BaseTool(ABC):
     _load_error: Optional[str] = None
 
     def __init_subclass__(cls, **kwargs):
-        """子类未声明的可变属性从基类**复制**一份。
+        """子类未声明的可变属性从基类复制一份。
 
         否则漏写 `params = [...]` 的子类会和基类共享同一个 list，
         任何一处原地改动都会污染所有工具。
@@ -95,7 +95,7 @@ class BaseTool(ABC):
     def validate_params(self, params):
         """工具级参数校验：返回错误文案，空串表示通过。
 
-        界面在「启用定时」前会调用它——定时任务用的是参数快照，
+        界面在「启用定时」前会调用它，定时任务用的是参数快照，
         缺参到点必然失败（如 CRC 对比没选目录），必须当场拦住。
         默认不校验，需要跨字段规则的工具有选择地覆盖。
         """

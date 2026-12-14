@@ -74,7 +74,7 @@ class ResultView(object):
         self._build_toolbar()
 
         # 注意：ttkbootstrap 的 Treeview 带 bootstyle 时会用自己的样式名，
-        # 把传进来的 style 覆盖掉 —— 必须在创建后再显式挂一次，
+        # 把传进来的 style 覆盖掉，必须在创建后再显式挂一次，
         # 否则 Result.Treeview 里的字号/行高永远不生效（「字调不大」的根因）。
         self.tree = ttk.Treeview(self.frame, columns=self.columns, show="headings",
                                  height=12, bootstyle="primary", style="Result.Treeview")
@@ -322,7 +322,7 @@ class ResultView(object):
     def set_columns(self, columns):
         self._render_gen += 1
         # 树里可能还挂着上一个工具的几千行：先清空再改列结构，
-        # 否则 Tk 会按旧列结构重排全部旧行——「有结果表时切换/载入卡顿」的直接原因
+        # 否则 Tk 会按旧列结构重排全部旧行，「有结果表时切换/载入卡顿」的直接原因
         self._drop_all_items()
         self.columns = list(columns or [])
         self.tree.configure(columns=self.columns)

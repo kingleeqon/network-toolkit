@@ -32,7 +32,7 @@ def write_text(path, text):
     """把设备回显写成 Windows 文本文件（CRLF 行尾），行尾与现场脚本产出一致。
 
     经典记事本只认 CRLF 换行：LF-only 的文件会整个挤成一行显示。
-    netmiko 把行尾归一成 \\n、paramiko 原始是 \\r\\n——先统一成 \\n 再翻译成
+    netmiko 把行尾归一成 \\n、paramiko 原始是 \\r\\n，先统一成 \\n 再翻译成
     CRLF，避免混合来源写出 \\r\\r\\n。
     """
     text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
@@ -43,7 +43,7 @@ def write_text(path, text):
 def record_device_failure(folder, device, reason):
     """把一台设备的失败追加到 <folder>/error_log.txt，返回文件路径。
 
-    采集失败（登录不上、超时等）的设备**不会**生成 .log/.cfg——半截文件混进
+    采集失败（登录不上、超时等）的设备不会生成 .log/.cfg，半截文件混进
     归档目录会被 CRC 对比当成有效数据。这里单独留一份失败清单（与现场脚本
     netmiko_SSH.py 的 error_log.txt 同款习惯），网管在归档目录就能看到
     哪几台没采到。多个 worker 并发写，用锁串行化。

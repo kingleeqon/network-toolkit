@@ -164,7 +164,7 @@ class TaskContext:
                         self.emit(MsgType.PROGRESS, {"current": done, "total": total,
                                                      "item": item_label(item)})
             finally:
-                # 补账：结果条数与 items 对齐——
+                # 补账：结果条数与 items 对齐，
                 # 已跑完没消费的补发真实结果；没跑的补 SKIPPED
                 for fut, item in futures.items():
                     if fut in emitted:

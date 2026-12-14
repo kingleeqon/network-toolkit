@@ -8,16 +8,16 @@
         120 dpi(125%) -> 1.667
         144 dpi(150%) -> 2.0
         168 dpi(175%) -> 2.333
-    Tk 自己算得很准，**不需要手工校正**。
+    Tk 自己算得很准，不需要手工校正。
 
 真正的问题在别处：进程若未声明 DPI 感知，Windows 会对它谎报 96 DPI，
-Tk 便按 100% 绘制整幅画面，再由系统把这张位图拉伸到 1.5 倍 —— 这就是
+Tk 便按 100% 绘制整幅画面，再由系统把这张位图拉伸到 1.5 倍，这就是
 高分屏下 tkinter 界面发糊的全部原因。开启感知后 Windows 讲真话，Tk 自己
 就会用正确的 scaling 重绘，文字由 ClearType 矢量呈现，边缘锐利。
 
-因此本模块只做一件事：**在创建任何 Tk/Window 对象之前，先声明 DPI 感知。**
+因此本模块只做一件事：在创建任何 Tk/Window 对象之前，先声明 DPI 感知。
 
-DPI 感知是进程级的、不可撤销 —— 一旦设置成功，后续调用会被 Windows 拒绝
+DPI 感知是进程级的、不可撤销，一旦设置成功，后续调用会被 Windows 拒绝
 并返回 0。这恰好是好事：ttkbootstrap.Window(hdpi=True) 内部还会调用
 `SetProcessDPIAware()`，那次调用会失败并被它静默吞掉，我们的设置得以保留。
 
@@ -129,8 +129,8 @@ def expected_scaling(dpi):
 def verify_scaling(root, tolerance=SCALING_TOLERANCE):
     """校验 Tk 自算的 scaling 是否匹配真实 DPI；证据充分时才校正。
 
-    正常情况不会触发 —— Tk 自己算得很准，这是"够用就好"的兜底层。
-    有两类情况必须**拒绝校正**，宁可保留 Tk 的原值：
+    正常情况不会触发，Tk 自己算得很准，这是"够用就好"的兜底层。
+    有两类情况必须拒绝校正，宁可保留 Tk 的原值：
 
     1. 窗口尚未映射到屏幕（withdraw / 未 update_idletasks）：
        此时 GetDpiForWindow 会返回系统默认值 96，与真实显示器无关。
@@ -171,7 +171,7 @@ def verify_scaling(root, tolerance=SCALING_TOLERANCE):
 def configure_fonts(root, family="Microsoft YaHei UI", size=9):
     """统一中文字体，避免各处控件落回系统默认的点阵宋体。
 
-    注意用 point size 而非 pixel size —— point 会随 DPI 缩放，
+    注意用 point size 而非 pixel size，point 会随 DPI 缩放，
     这正是高分屏下让文字变大并保持锐利的正确方式。
     """
     import tkinter.font as tkfont

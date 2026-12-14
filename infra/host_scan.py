@@ -79,7 +79,7 @@ def parse_network(text, max_hosts=256):
     """解析扫描范围，返回去重、按数值排序的 IP 列表（最多 max_hosts）。
 
     支持单个或混合多个条目（逗号/分号/空格/换行分隔）：
-      - CIDR：192.168.1.0/24（/25~/30 也可以）——自动排除网络号与
+      - CIDR：192.168.1.0/24（/25~/30 也可以），自动排除网络号与
         广播号（.0/.255 不是主机 IP），/24 实扫 254 个
       - 起止：192.168.1.10-192.168.1.50，简写 192.168.1.10-50
         （手输范围按原样扫，不剔除任何地址）
@@ -328,7 +328,7 @@ def _llmnr_reverse(ip, timeout=0.6, port=5355):
     """LLMNR 探测主机名（反向 PTR 单播直发目标 5355）。
 
     说明：RFC 4795 的 LLMNR 是正向协议（名字→IP），反向 PTR 属于探测性
-    用法——systemd-resolved 等实现会应答，Windows 自带应答器通常忽略
+    用法，systemd-resolved 等实现会应答，Windows 自带应答器通常忽略
     （它没有反向能力，名字主要靠 NBNS）。失败返回空，不影响后续兜底。
     """
     pkt = _ptr_query_packet(random.randint(0, 0xFFFF), ip)
@@ -345,7 +345,7 @@ def _llmnr_reverse(ip, timeout=0.6, port=5355):
 
 
 def _mdns_reverse(ip, timeout=0.6, addr="224.0.0.251", port=5353):
-    """mDNS 反向 PTR（RFC 6762）——链路上查 Zeroconf 主机名的实用方法。
+    """mDNS 反向 PTR（RFC 6762），链路上查 Zeroconf 主机名的实用方法。
 
     向组播 224.0.0.251:5353 查询 x.x.x.x.in-addr.arpa，macOS/打印机/
     avahi 等 Zeroconf 设备会应答；QCLASS 置 QU 位（0x8001）要求单播应答，
