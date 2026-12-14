@@ -94,7 +94,7 @@ def _is_light(hex_color):
 class Meter(tk.Canvas):
     """细长圆角进度条：静默 track + 品牌色填充，条内不放文字。
 
-    兼容 Floodgauge 的调用方式 —— progress.configure(value=64) 照旧可用，
+    兼容 Floodgauge 的调用方式，progress.configure(value=64) 照旧可用，
     主窗口里原有的进度更新代码一行都不用改。
     """
 

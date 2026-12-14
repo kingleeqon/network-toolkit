@@ -4,7 +4,7 @@
 新增工具无需手写界面：声明 params 即可自动生成控件。
 
 布局（v0.2 设计评审第二轮）：
-    每个参数是一个独立单元格 —— 标签在上、控件在下且撑满整列。
+    每个参数是一个独立单元格，标签在上、控件在下且撑满整列。
     原来是「标签在左、控件在右」，标签列白占 120px 且控件宽度参差不齐，
     和设计稿差得最远；改成标签置顶后，控件宽度统一、纵向对齐，
     也顺手去掉了标签列的最小宽度限制。
@@ -32,7 +32,7 @@ import ttkbootstrap as ttk
 from ttkbootstrap.tooltip import ToolTip
 from typing import Any, Dict, List, Optional, Tuple
 
-# 列数策略：**按可用宽度铺满，铺不下才换行**。
+# 列数策略：按可用宽度铺满，铺不下才换行。
 # 原来是按参数数量拍 1/2/3 列，宽窗口下 3 列（每列封顶 320）右边会剩一大片
 # 空白，而参数还得往下滚。现在改成用最小单元格宽度去试：窗口越宽列越多，
 # 列宽等分整行，参数区不再有"右边空着"的情况。
@@ -183,14 +183,14 @@ class FormBuilder(object):
     # —— 渲染 ——
     def _build(self):
         # 列数按「跨列后的总格数」算：跨列项占 2 格，若仍按参数个数算列数，
-        # 总格数就比列数多，会白白多排一行——参数区一高，图表输出区就被压没。
+        # 总格数就比列数多，会白白多排一行，参数区一高，图表输出区就被压没。
         cols = columns_for(grid_units(self.params), self.avail_width)
         self.cols = cols
         # two_col 保留给旧调用方（结果面板 / 历史逻辑）判断是否多列
         self.two_col = cols >= 2
         # 跨列排布：span>1 的参数横跨相邻列（「主机/IP 列表」要塞好几串 IP，
-        # 一格放不下就横跨两列）。列数仍按**参数个数**算，跨列项占掉相邻格，
-        # 放不下就换到下一行——所以行数可能比纯网格多一行。
+        # 一格放不下就横跨两列）。列数仍按参数个数算，跨列项占掉相邻格，
+        # 放不下就换到下一行，所以行数可能比纯网格多一行。
         row = 0
         col = 0
         for index, spec in enumerate(self.params):
@@ -426,7 +426,7 @@ class FormBuilder(object):
 
         异常原因放进悬浮提示：只显示"异常 N 行"用户根本不知道该改什么
         （比如"清单里没有凭证列"这种一句话就能定位的问题）。
-        同时通知主窗口把「设备总数」KPI 填上 —— 设计稿口径就是
+        同时通知主窗口把「设备总数」KPI 填上，设计稿口径就是
         「本次清单已加载」，不是等任务跑完才有值。
         """
         if not self._device_count_label:
@@ -642,7 +642,7 @@ class FormBuilder(object):
 
     def _apply_state(self, widget, state):
         # 仅对容器 Frame 递归；叶子控件（Entry/Combobox/Spinbox/Button）直接 configure。
-        # 注意：不能用 winfo_children() 判断容器——ttk.Entry 等叶子控件也有内部子部件。
+        # 注意：不能用 winfo_children() 判断容器，ttk.Entry 等叶子控件也有内部子部件。
         if isinstance(widget, ttk.Frame):
             for child in widget.winfo_children():
                 self._apply_state(child, state)

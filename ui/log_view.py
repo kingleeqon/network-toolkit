@@ -124,7 +124,7 @@ class LogView(object):
 
         一次性拼好整段文本、单次 insert，行级配色按「相邻同级别合并」补
         tag：原先逐行 _write_line，每行 5 次 Tk 调用还各带一次 see("end")，
-        几千行日志恢复时会把主线程堵几百毫秒——切换工具卡顿的大头之一。
+        几千行日志恢复时会把主线程堵几百毫秒，切换工具卡顿的大头之一。
         """
         entries = list(entries or [])[-MAX_LINES:]
         self.clear()

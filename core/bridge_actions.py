@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""管理类桥接命令（供 Rust UI 主动请求）：定时配置/总览、凭证管理。
+"""Rust 界面主动来问的那些管理命令，我都收在这儿：定时配置、总览、凭证管理。
 
-- 加密、调度、写盘逻辑全部复用 Python 既有模块，Rust 只做界面。
-- 每个 action 输出一条 `__action_result__` JSON + 由 main 补 control 终态。
-- 敏感值（凭证密码）绝不回传明文：credential_get 只给用户名等元信息。
-Python 3.8 兼容。
+加密、调度、写盘这些活儿还是交给 Python 原有的模块去干，Rust 那边只管画界面。
+每个 action 我吐一条 __action_result__ JSON，最后那条 control 终态由 main 补上。
+有一条我盯得特别紧：凭证密码这种敏感值绝不回明文，credential_get 只给用户名之类的元信息。
+兼容 Python 3.8。
 """
 import json
 import logging
@@ -38,7 +38,7 @@ def _scheduler():
 
 
 def _schedule_data() -> Dict[str, Any]:
-    """定时总览：每个条目的时间/启用/状态/下次时间/上次结果。"""
+    """定时总览要的数据：每条任务的时间、是否启用、状态、下次跑的时间、上次结果，我挨个装好。"""
     sm = _scheduler()
     out = []
     for key, item in sm.entries().items():
@@ -81,7 +81,7 @@ def _parse_kv(text: str) -> Dict[str, str]:
 
 
 def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
-    """返回 {ok: bool, data: ...}；不抛异常（异常转成 ok=False + error）。"""
+    """我统一步调：成功失败都返回 {ok, data}，异常我兜住转成 ok=False，不让 Rust 那边收到崩掉的请求。"""
     try:
         if action == "daily_config_get":
             return {"ok": True, "data": _load_daily()}
@@ -173,7 +173,7 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
             return {"ok": True, "data": {"items": items[:100]}}
 
         if action == "history_load":
-            # 只允许读 output 目录下的 result.json，防目录穿越
+            # 路径是 Rust 传来的，我卡死只能读 output 下的 result.json，防它穿目录
             rel = str(params.get("dir", ""))
             tool_id = str(params.get("tool_id", ""))
             target = (BASE_DIR / "output" / tool_id / rel / "result.json").resolve()
@@ -198,7 +198,8 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
             return {"ok": True, "data": {"columns": cols, "rows": rows, "summary": summary}}
 
         if action == "param_options":
-            # 动态下拉选项（U5）：调用工具的 options_provider，保住 crc_trend 日期/设备等动态项
+            # 动态下拉（U5）走这儿：我调工具的 options_provider，
+            # crc_trend 的日期、设备那些实时变的选项才保得住
             from core.registry import Registry
             tool_id = str(params.get("tool_id", ""))
             key = str(params.get("key", ""))

@@ -26,7 +26,7 @@ def write_summary(task_dir, summary):
 def write_rows(task_dir, columns, rows, statuses=None):
     """把结果行落到 task_dir/result.json，供界面/定时任务回填结果表。
 
-    GUI 里跑任务时结果行走内存消息，定时任务是子进程，行不会回到界面——
+    GUI 里跑任务时结果行走内存消息，定时任务是子进程，行不会回到界面，
     落一份到磁盘，定时运行结束后界面读回来显示（否则结果表永远是空的）。
     """
     items = []

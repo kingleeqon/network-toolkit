@@ -5,9 +5,9 @@
 增长（本机已累积 350+ 个），既占磁盘，也拖慢 crc_history 的目录扫描。
 
 安全边界（很重要）：
-- **只删**名字形如 `20261104-103624_c127b317` 的任务目录，其他一律不碰
-- **不删任何文件**（summary.json / result.json / .history_cache.pkl / *.cfg 都安全）
-- **不删工具根目录**（output/crc_compare 本身永远保留）
+- 只删名字形如 `20261104-103624_c127b317` 的任务目录，其他一律不碰
+- 不删任何文件（summary.json / result.json / .history_cache.pkl / *.cfg 都安全）
+- 不删工具根目录（output/crc_compare 本身永远保留）
 - 默认 dry_run：只返回清单，不动磁盘；要真删必须显式传 dry_run=False
 
 保留策略（按工具独立计算）：

@@ -212,7 +212,7 @@ class HostScanView(object):
         if available <= 1:
             return
         # 画布不够 16 列最小宽时允许横向滚动，但格子按"实际可用宽度"
-        # 算——不能用 clamp 后的最小宽，否则窄窗口下格子还是固定尺寸、
+        # 算，不能用 clamp 后的最小宽，否则窄窗口下格子还是固定尺寸、
         # 宽窗口下又不会跟着变大（用户看到的就是"挤成一堆"）。
         w = available
         self.canvas.itemconfigure(self._win, width=w)

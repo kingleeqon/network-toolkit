@@ -4,7 +4,7 @@
 统一字段：ip / hostname / vendor / protocol / port / credential_ref / group / remark
 来源：xlsx（openpyxl，可选依赖）、xls（xlrd，可选依赖）、csv（标准库）、txt（标准库）
 
-**按文件头判断真实格式，不看扩展名**：实测用户的清单扩展名是 .xlsx、内容却是老式
+按文件头判断真实格式，不看扩展名：实测用户的清单扩展名是 .xlsx、内容却是老式
 Excel 二进制（OLE2 复合文档），只看扩展名会让 openpyxl 报 "File is not a zip file"。
 """
 import csv
@@ -285,7 +285,7 @@ def _parse_rows(rows, errors, default_credential_ref):
     mapped = [_map_header(h) for h in header]
 
     # 密码列：现场清单本来就带账号密码（设备名称/厂商/IP/用户名/密码），
-    # 直接用于登录，**不会**写进日志、结果表或任何落盘文件。
+    # 直接用于登录，不会写进日志、结果表或任何落盘文件。
     # 标准列名不提示（否则每次选清单都弹一条黄条）；列名不认识的才提醒确认。
     _STD_CRED_COLS = {"username", "password", "enable_password"}
     for h in header:

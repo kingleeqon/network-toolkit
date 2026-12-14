@@ -47,7 +47,7 @@ class _SafeRotatingFileHandler(TimedRotatingFileHandler):
 
     Windows 上轮转是「改名 app.log → app.log.20261105」，若有别的进程
     （比如手动又开了一个工具箱实例）还握着旧句柄，改名会抛 WinError 32。
-    默认行为是把整段「Logging error」堆栈打到 stderr —— 定时任务的运行
+    默认行为是把整段「Logging error」堆栈打到 stderr，定时任务的运行
     日志面板会瞬间刷满。这里改成跳过本轮轮转继续写，现场日志不再刷屏。
     """
 
@@ -104,11 +104,11 @@ def _setup_logging(cli_mode=False):
 
 
 def _force_utf8_stdout():
-    """stdout 强制 UTF-8（桥接协议线安全）。
+    """我把 stdout 摁成 UTF-8，给协议线再加一道保险。
 
-    Windows 上管道 stdout 默认 locale 编码（GBK），JSON 里的中文会被编成
-    GBK 字节，Rust 按 UTF-8 读出来全是方块/怪字。协议行本身已 ensure_ascii
-    转义（encode_line），这里是第二道保险，防其他 print 漏网点。
+    Windows 上管道 stdout 默认按 locale 走 GBK，JSON 里的中文出去就成了 GBK 字节，
+    Rust 用 UTF-8 读出来全是方块怪字。协议行本身 encode_line 已经做了 ensure_ascii
+    转义，这里再兜一层，防的是别的 print 没走 encode_line 漏出去。
     """
     try:
         reconfigure = getattr(sys.stdout, "reconfigure", None)
@@ -123,7 +123,7 @@ def list_tools(as_json=False):
     reg = Registry(BASE_DIR / "tools")
     reg.discover()
     if as_json:
-        # 桥接清单：供 Rust UI 生成工具树与表单；日志走 stderr，不污染 stdout
+        # 这是给 Rust 生成工具树和表单用的清单，日志我让它走 stderr，别混进 stdout 污染协议
         from core.bridge import export_manifest
         _force_utf8_stdout()
         print(json.dumps(export_manifest(reg, APP_VERSION), ensure_ascii=True))
@@ -241,7 +241,7 @@ def _launch_gui():
     """启动 GUI。返回进程退出码。
 
     三个顺序不能换：
-        1. 先设置 DPI 感知 —— 进程级、不可撤销，且必须在 Window() 之前
+        1. 先设置 DPI 感知，进程级、不可撤销，且必须在 Window() 之前
         2. 再创建 Window（主题从用户偏好读取）
         3. 最后统一字体并校验 scaling
     """
@@ -275,7 +275,7 @@ def _launch_gui():
     MainWindow(root, tools_dir=BASE_DIR / "tools",
                output_base=str(BASE_DIR / "output"), app_version=APP_VERSION)
 
-    # 等窗口真正映射到屏幕后再校验 —— 未映射时读到的 DPI 不可信
+    # 等窗口真正映射到屏幕后再校验，未映射时读到的 DPI 不可信
     root.update_idletasks()
     dpi.verify_scaling(root)
     root.mainloop()
@@ -321,22 +321,22 @@ def run_cli(tool_id, params):
 
 
 def run_bridge(tool_id, params):
-    """跨进程桥接：以 JSON 消息流驱动工具，供 Rust UI 作为子进程调用。
+    """Rust 把我当子进程调起来跑工具，靠的就是这个 JSON 消息流。
 
-    stdout 只输出协议行（业务消息 + 末尾控制消息）；所有日志走 stderr。
-    stdin 可写 {"cmd":"cancel"} 请求中止。退出码与 --cli 完全一致。
+    stdout 我只写协议行（业务消息 + 最后一条控制消息），日志全甩到 stderr 去。
+    想中途喊停就往 stdin 写 {"cmd":"cancel"}。退出码我跟 --cli 保持一模一样。
     """
     from core.registry import Registry
     from core.task_engine import TaskEngine
     from core.bridge import BridgeRunner
 
-    _force_utf8_stdout()  # 协议线编码安全（Windows 默认 GBK 会毁掉 UTF-8）
-    _setup_logging(cli_mode=True)  # 桥接子进程不挂共享文件日志，日志仅 stderr
+    _force_utf8_stdout()  # Windows 默认 GBK 会把协议线的 UTF-8 毁掉，先摁住
+    _setup_logging(cli_mode=True)  # 桥接子进程我不挂共享文件日志，日志只走 stderr
     reg = Registry(BASE_DIR / "tools")
     reg.discover()
     tool = reg.get(tool_id)
     if tool is None:
-        # 用控制消息回报错误，仍保持协议可解析
+        # 找不到工具我也用控制消息报出去，保证 Rust 那边还能解析
         err = {"type": "__control__", "payload": {
             "event": "error", "msg": "未找到工具：%s" % tool_id}}
         print(json.dumps(err, ensure_ascii=True), flush=True)
@@ -358,11 +358,10 @@ _MANAGE_ACTIONS = {
 
 
 def run_bridge_action(action, params):
-    """一次性桥接命令（供 Rust UI 主动请求，如点击存活格触发深度扫描）。
+    """Rust 偶尔要临时问一句就走这儿，比如点了存活格让我做一次深度扫描。
 
-    与 --bridge 长任务不同：这里没有 TaskEngine/消息队列，跑完直接输出
-    一条 hostscan 消息 + 一条 control 终态，进程退出。
-    stdout 仍只走协议行，日志到 stderr。
+    它跟 --bridge 那种长任务不一样：没有任务引擎也没有消息队列，
+    我跑完直接吐一条消息加一条 control 终态就退出。stdout 照样只走协议行，日志进 stderr。
     """
     from core.bridge import encode_line
     from core.exit_codes import CLI_OK, CLI_FAILED

@@ -2,7 +2,7 @@
 """通过 GitHub REST API 推送本仓库的提交（用于 github.com 直连不通的环境）。
 
 为什么需要这个：
-    本机到 github.com 的三条通道都不通——SSH 22/443 被中断、HTTPS 被代理拦（502），
+    本机到 github.com 的三条通道都不通，SSH 22/443 被中断、HTTPS 被代理拦（502），
     只有 api.github.com 通。所以普通 `git push` 走不通，改走 API：
     blobs → trees → commits → refs，逐个重建本地未推送的提交（历史不合并）。
 
@@ -11,7 +11,7 @@
     python scripts/push_via_api.py --dry-run
 
     # 2) 真推（token 从环境变量读，不要写在命令行/文件里）
-    #    下面两行是**示例，请替换成真实 token**（原样粘贴只会把假 token
+    #    下面两行是示例，请替换成真实 token（原样粘贴只会把假 token
     #    写进用户环境变量，之后脚本读到它只会静默失败）：
     #        PowerShell:  $env:GITHUB_TOKEN='ghp_你的真实token'
     #        cmd:         set GITHUB_TOKEN=ghp_你的真实token

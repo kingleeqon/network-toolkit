@@ -1,14 +1,14 @@
-//! 视觉主题：「精密仪器面板」风 —— 深墨蓝底 + 琥珀强调。
-//! 对应原 Python ui/theme.py 的语义色板职责，在 egui 里一次配齐
-//! Visuals（控件/选区/填充）与 Style（间距/圆角/字号层级）。
+//! 我给界面定的调子是「精密仪器面板」：深墨蓝底，琥珀色做强调。
+//! 干的是原 Python ui/theme.py 语义色板的活儿，在 egui 里把
+//! Visuals（控件、选区、填充）和 Style（间距、圆角、字号）一次性配好。
 //!
-//! 设计约束：Win7 + glow 渲染，不用特效；避开纯黑 #000 与
-//! 青紫渐变/霓虹这类泛 AI 配色，选暖琥珀做唯一强调色，
-//! 绿/红/黄只作状态语义色（对齐网络运维的通行读法）。
+//! 几条我自己卡的约束：Win7 加 glow 渲染，不整花哨特效；
+//! 纯黑和那种青紫渐变、霓虹色我特意避开，太像 AI 出的默认皮肤，
+//! 就选暖琥珀当唯一强调色，绿红黄只拿来表状态，跟网络运维那边的习惯读法对齐。
 
 use eframe::egui;
 
-// —— 语义色（两主题共用）——
+// 语义色：深浅两个主题共用这一套
 pub const OK: egui::Color32 = egui::Color32::from_rgb(95, 191, 139);
 pub const ERR: egui::Color32 = egui::Color32::from_rgb(229, 112, 107);
 pub const WARN: egui::Color32 = egui::Color32::from_rgb(232, 184, 77);
@@ -17,17 +17,17 @@ pub const INFO: egui::Color32 = egui::Color32::from_rgb(126, 168, 216);
 const ACCENT_DARK: egui::Color32 = egui::Color32::from_rgb(240, 164, 92);   // 深色主题琥珀
 const ACCENT_LIGHT: egui::Color32 = egui::Color32::from_rgb(186, 112, 38);  // 浅色主题加深保证对比
 
-/// 当前主题下的强调色。
+/// 当前主题用哪个强调色，我从这儿取。
 pub fn accent(dark: bool) -> egui::Color32 {
     if dark { ACCENT_DARK } else { ACCENT_LIGHT }
 }
 
-/// 正文主色。
+/// 正文的主色。
 pub fn txt(dark: bool) -> egui::Color32 {
     if dark { egui::Color32::from_rgb(228, 232, 238) } else { egui::Color32::from_rgb(42, 47, 54) }
 }
 
-/// 次要文字。
+/// 次要文字的颜色。
 pub fn txt2(dark: bool) -> egui::Color32 {
     if dark { egui::Color32::from_rgb(150, 160, 173) } else { egui::Color32::from_rgb(108, 116, 128) }
 }
@@ -36,7 +36,7 @@ fn rgba(c: egui::Color32, a: u8) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 
-/// 一次性把 Visuals + Style 应用到 ctx（每帧调用开销可忽略，只换 Arc）。
+/// 我把 Visuals 和 Style 一把梭到 ctx 上，每帧调用也没关系，换的只是个 Arc。
 pub fn apply(ctx: &egui::Context, dark: bool) {
     let accent = accent(dark);
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
@@ -67,7 +67,7 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         v.window_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(219, 212, 201));
     }
 
-    // 控件：扁平 + 4px 圆角；hover 抬亮、pressed 用琥珀实底深字。
+    // 控件我做扁平的，圆角 4px；鼠标悬停抬亮，按下给琥珀实底配深字。
     let txt = txt(dark);
     let txt2 = txt2(dark);
     let stroke = v.window_stroke;
@@ -100,15 +100,15 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     w.hovered.rounding = egui::Rounding::same(4.0);
     w.hovered.expansion = 1.0;
 
-    // active（按下中）：中性按压底 + 主题正文色。
-    // 琥珀实底只留给 primary 按钮（icon_button_ex 自绘）与选区/边框，
-    // 避免「琥珀底 + strong 同色文字」的对比度冲突。
+    // 按下中的 active 态我用中性按压底，字走主题正文色。
+    // 琥珀实底我抠着用，只给 primary 按钮（icon_button_ex 自己画）和选区、边框，
+    // 不然容易出现琥珀底配同色 strong 字、看不清的情况。
     w.active.bg_fill = hover_bg;
     w.active.weak_bg_fill = hover_bg;
     w.active.bg_stroke = egui::Stroke::new(1.0, accent);
-    // 注意：egui 的 strong_text_color() 取自 active.fg_stroke，
-    // 必须跟随主题正文色（深色主题=暖白、浅色主题=深灰），
-    // 否则 strong 文字与背景同色而隐形（浅色主题踩过）。
+    // 这里有个坑我踩过：egui 的 strong_text_color() 读的是 active.fg_stroke，
+    // 所以这个色必须跟着正文走（深色主题给暖白、浅色给深灰）。
+    // 我一开始设岔了，浅色主题下 strong 文字直接跟背景一个色，整个人隐形。
     w.active.fg_stroke = egui::Stroke::new(1.5, txt);
     w.active.rounding = egui::Rounding::same(4.0);
     w.active.expansion = 1.0;
@@ -116,13 +116,13 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     v.window_rounding = egui::Rounding::same(8.0);
     v.slider_trailing_fill = true;
 
-    // 间距节奏 8/6，按钮内距 12/5，控件基准高 24。
+    // 间距我按 8/6 的节奏来，按钮内距 12/5，控件基准高 24。
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(12.0, 5.0);
     style.spacing.interact_size = egui::vec2(40.0, 24.0);
     style.spacing.indent = 18.0;
-    // 字号层级：标题 16 / 正文 13 / 按钮 13 / 小字 11.5
+    // 字号我分了几档：标题 16、正文 13、按钮 13、小字 11.5
     style.text_styles.insert(egui::TextStyle::Heading, egui::FontId::new(16.0, egui::FontFamily::Proportional));
     style.text_styles.insert(egui::TextStyle::Body, egui::FontId::new(13.0, egui::FontFamily::Proportional));
     style.text_styles.insert(egui::TextStyle::Button, egui::FontId::new(13.0, egui::FontFamily::Proportional));

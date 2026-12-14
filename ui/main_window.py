@@ -187,7 +187,7 @@ class MainWindow(object):
                                           on_status=self._on_scheduler_status,
                                           on_run_done=self._on_scheduler_run_done)
         # 调度器事件（日志/状态/运行结束）从工作线程入队，主线程统一排空；
-        # 工作线程不能碰 Tk —— root.after 跨线程调用会死锁
+        # 工作线程不能碰 Tk，root.after 跨线程调用会死锁
         self._sched_q = queue.Queue()
         self.root.after(200, self._drain_sched_events)
         self.scheduler.start()
@@ -210,7 +210,7 @@ class MainWindow(object):
     def toggle_fullscreen(self, force=None):
         """F11 全屏开关；force=False 强制退出。
 
-        快捷键回调会把 Tk event 作为第一个位置参数传进来 —— 不能把它当
+        快捷键回调会把 Tk event 作为第一个位置参数传进来，不能把它当
         force：bool(event) 恒为 True，再按 F11 会一直「进入全屏」退不出来。
         """
         if force is not None and not isinstance(force, bool):
@@ -309,7 +309,7 @@ class MainWindow(object):
 
         left = tk.Frame(body, bg=p["panel"], width=268)
         left.grid(row=0, column=0, sticky="ns")
-        # 侧栏自身用 grid 放进 body，但它的子控件全部用 pack —— 必须关掉
+        # 侧栏自身用 grid 放进 body，但它的子控件全部用 pack，必须关掉
         # pack_propagate 才能把宽度锁在 268。只关 grid_propagate 的话，
         # 导航项的请求宽度会把侧栏撑到 580+，右侧工作区被挤掉一半。
         left.pack_propagate(False)
@@ -457,7 +457,7 @@ class MainWindow(object):
 
         原来导航区和参数区各自 bind_all/unbind_all("<MouseWheel>")：
         同一序列的 all 绑定只有一个槽位，两者互相覆盖，Leave 时的
-        unbind_all 还会把对方刚绑上的解掉 —— 滚轮时而在导航区滚到参数区，
+        unbind_all 还会把对方刚绑上的解掉，滚轮时而在导航区滚到参数区，
         时而整块列表被推走。这里按鼠标落点分发，一次绑定、互不干扰。
         """
         try:
@@ -558,10 +558,10 @@ class MainWindow(object):
             return
         try:
             want = bool(getattr(tool, "show_kpi", True)) if tool is not None else True
-            # 不能用 winfo_ismapped() 判断「当前是否显示」：它表示**是否已映射到
-            # 屏幕**，刚 grid() 过的控件要等 Tk 跑到 idle 才会变 1。
+            # 不能用 winfo_ismapped() 判断「当前是否显示」：它表示是否已映射到
+            # 屏幕，刚 grid() 过的控件要等 Tk 跑到 idle 才会变 1。
             # 启动后第一次选工具时，_show_welcome(False) 刚把 KPI 条 grid() 回来，
-            # 这里读到的还是 0，「该隐藏」的分支被跳过 —— 表现就是第一次点「批量
+            # 这里读到的还是 0，「该隐藏」的分支被跳过，表现就是第一次点「批量
             # Ping 检测」KPI 条还在，切到别的工具再切回来才正常。
             # grid_info() 看的是「网格管理器里有没有它」，与有没有画出来无关。
             managed = bool(strip.grid_info())
@@ -631,7 +631,7 @@ class MainWindow(object):
             pass
 
     def _kpi_snapshot(self):
-        """四张卡当前显示的文字 —— 切工具时随输出缓存一起带走。
+        """四张卡当前显示的文字，切工具时随输出缓存一起带走。
 
         原来 on_select_tool 无条件 _reset_kpi()，跑完任务切到别的工具再切回来，
         结果表恢复了但 KPI 永远停在「— 尚未运行」。
@@ -770,7 +770,7 @@ class MainWindow(object):
                                    xscrollcommand=self._on_form_xscroll)
 
         # 参数卡片：卡片头（图标 + 标题 + 项数徽章 + 分隔线）+ 表单体。
-        # 用 tk.Frame 而不是 ttk.Labelframe —— 后者只会画浮雕方角边框、
+        # 用 tk.Frame 而不是 ttk.Labelframe，后者只会画浮雕方角边框、
         # 标题还压在边框线上，和设计稿的卡片头差得最远。
         self.form_card = tk.Frame(self.form_canvas, bg=p["app"], bd=0,
                                   highlightthickness=1,
@@ -907,10 +907,10 @@ class MainWindow(object):
         """未选择工具时的欢迎页。
 
         刚打开程序时 current_tool 为空：KPI 四张卡全是「—/尚未运行」，
-        参数卡写着「请先在左侧选择工具」，开始执行按钮是灰的——一整屏都是
+        参数卡写着「请先在左侧选择工具」，开始执行按钮是灰的，一整屏都是
         空框。改成把工作区整块收起来，只显示这页。
 
-        着色注意：ttkbootstrap 的 Label/Frame 会**忽略 style= 参数**
+        着色注意：ttkbootstrap 的 Label/Frame 会忽略 style= 参数
         （传 "Desc.TLabel" 实际仍是 "TLabel"，这一点是实测出来的），
         所以灰字一律走 bootstyle="secondary"（对应 secondary.TLabel），
         品牌色的分隔线与编号只能用 tk 控件并登记到 _refresh_theme_colors 重涂。
@@ -1008,9 +1008,9 @@ class MainWindow(object):
     def _select_tab(self, key):
         """按 key 选中标签页（不存在则忽略）。
 
-        切标签页**不动参数区**：试过切到图表页自动收起参数区给图腾高度，
+        切标签页不动参数区：试过切到图表页自动收起参数区给图腾高度，
         结果用户一点图表标签参数就整块消失、以为程序坏了（而且对所有工具
-        都生效）。要看大图请自己点「收起参数」，或点图表右上角 ⤢ 放大——
+        都生效）。要看大图请自己点「收起参数」，或点图表右上角 ⤢ 放大，
         这两种都是用户主动触发的，行为可预期。
         """
         tab_id = self._tab_ids.get(key)
@@ -1077,7 +1077,7 @@ class MainWindow(object):
     def _on_scheduler_log(self, line):
         """定时任务子进程的输出：入队，主线程排空后显示。
 
-        工作线程禁止碰 Tk —— root.after 跨线程调用会死锁（实测卡死 worker，
+        工作线程禁止碰 Tk，root.after 跨线程调用会死锁（实测卡死 worker，
         后续回调全部到不了）。
         """
         try:
@@ -1123,7 +1123,7 @@ class MainWindow(object):
         self._refresh_sched_bar()
 
     # —— 定时运行结束：回填工具页的运行日志/任务摘要（定时是子进程跑的，
-    #    不走界面 TaskEngine，标签页不回填的话用户看不到这次干了什么）——
+    #    不走界面 TaskEngine，标签页不回填的话用户看不到这次干了什么），
     def _on_scheduler_run_done(self, key, lines, code, output_dir, run_at):
         try:
             self._sched_q.put(("done", key, list(lines), code, output_dir, run_at))
@@ -1343,7 +1343,7 @@ class MainWindow(object):
         """把当前表单参数同步进「已启用」的定时条目。
 
         定时用的是保存那一刻的参数快照：先启用定时、后填归档目录时，
-        到点跑的仍是旧值（不归档）——这是最容易踩的坑。表单一改就同步，
+        到点跑的仍是旧值（不归档），这是最容易踩的坑。表单一改就同步，
         切换工具/任务结束时再兜一次底。
         """
         if not self.scheduler or self.current_tool is None or self.form is None:
@@ -1648,7 +1648,7 @@ class MainWindow(object):
         """把 ttkbootstrap 默认的 #222222 / #2f2f2f 灰黑底统一到语义 token。
 
         新增的 tk 原生控件（顶栏 / 侧栏 / KPI）用的是深蓝色板，而原有 ttk
-        控件还留在 darkly 主题的中性灰黑上，同一个窗口里两套色系——这就是
+        控件还留在 darkly 主题的中性灰黑上，同一个窗口里两套色系，这就是
         截图里「有些地方是黑的」。这里把 ttk 容器统一到 app 色，输入框 /
         表格 / 页签用 elevated / inset / surface 拉开层次，全部落在蓝调内。
 
@@ -2097,7 +2097,7 @@ class MainWindow(object):
         # 首次测量可能早于 Tk 完成布局（reqheight 还是旧值），所以补两次延迟贴合；
         # 移动分隔条不会触发分栏 Configure，只靠事件回调会停在旧位置。
         # 折叠态下切工具：下面会把 _form_folded 重置成 False，但 form_holder
-        # 还被 forget 在 PanedWindow 之外——标志位说"展开"、UI 却还是收起的，
+        # 还被 forget 在 PanedWindow 之外，标志位说"展开"、UI 却还是收起的，
         # 之后每次点收起/展开都走错分支（forget 对不存在的 pane 无效），
         # 表现为"点了没反应"。先把 pane 插回去保持一致。
         try:
@@ -2139,7 +2139,7 @@ class MainWindow(object):
     def _form_avail_width(self):
         """估算参数区可用宽度。
 
-        窗口还没映射时 form_canvas.winfo_width() 返回 1，这时**不能**当成窄窗口：
+        窗口还没映射时 form_canvas.winfo_width() 返回 1，这时不能当成窄窗口：
         默认按「宽」处理（两列），窗口真正显示后 _reflow_form 会在 250ms 内
         按实际宽度纠正。反过来默认单列的话，每次启动都会先闪一下单列再跳成两列。
         """
@@ -2219,7 +2219,7 @@ class MainWindow(object):
                        padx=(6, 8), pady=(4, 4))
             # 面板占的是「参数列之后那一列」，不能写死 4（单列表单时是第 1 列）。
             # 宽度由 _sync_hist_width 按窗口宽度动态给 minsize（≈ 一张 KPI 卡），
-            # 留白列吃掉其余空间 —— 面板不会吞掉 100% 剩余宽度变回长条。
+            # 留白列吃掉其余空间，面板不会吞掉 100% 剩余宽度变回长条。
             self.form_frame.columnconfigure(self.form.cols, weight=0,
                                            minsize=PANEL_MIN_W, uniform="")
             self.form_frame.columnconfigure(self.form.cols + 1, weight=1,
@@ -2493,7 +2493,7 @@ class MainWindow(object):
         """窄窗口下逐级让位，保证进度条始终有能看清的长度。
 
         pack 是「谁先pack谁先占」：按钮组 + 当前目标 + 计数 + 百分比加起来
-        一旦超过控制条宽度，最后 pack 的进度条就被压到 1px —— 用户看到的就是
+        一旦超过控制条宽度，最后 pack 的进度条就被压到 1px，用户看到的就是
         「窗口小点进度条不见了」。这里按可用宽度从次要到主要依次收起：
         当前目标 → 计数 → 「打开结果目录」按钮。
         """
@@ -2605,7 +2605,7 @@ class MainWindow(object):
     def _on_form_canvas_configure(self, event):
         """参数区宽度变化 → 内容跟着变宽；比最小宽度还窄时保持最小宽度（可横向滚动）。
 
-        这里**不能**用 form_frame.winfo_reqwidth() 当基准：控件实际请求宽度会随
+        这里不能用 form_frame.winfo_reqwidth() 当基准：控件实际请求宽度会随
         主题字体变化，1180×760 下量出来是 1178px，比参数区本身还宽，
         于是正常窗口也莫名其妙冒出一条横向滚动条。改用 form_builder 按列算出的
         min_width，只有真的放不下才出现滚动。
@@ -2619,7 +2619,7 @@ class MainWindow(object):
         """让参数区内容的宽度跟住画布（比最小需求还窄时保持最小宽度，可横向滚动）。
 
         必须显式同步，不能只靠画布 <Configure>：切工具时画布宽度没变，
-        事件不会再来一次，新建的表单就沿用**上一个工具**算出来的宽度——
+        事件不会再来一次，新建的表单就沿用上一个工具算出来的宽度，
         表现是参数列被压在 190px 最小宽上、右边留一大块空白，或者反过来
         溢出画布冒出一条横向滚动条。
         """
@@ -2755,7 +2755,7 @@ class MainWindow(object):
     def toggle_form_pane(self):
         """收起 / 展开参数区（看图表时一键腾出整块高度）。
 
-        以 PanedWindow 里**实际有没有这个 pane** 为准，不信 _form_folded：
+        以 PanedWindow 里实际有没有这个 pane 为准，不信 _form_folded：
         标志位可能被切工具等流程重置，和 UI 脱节后按钮就"点了没反应"。
         """
         try:
@@ -2808,7 +2808,7 @@ class MainWindow(object):
     def _on_chart_expand(self, expanded):
         """图表放大/还原时自动收起/恢复参数区。
 
-        图表区可视高度只有 350px 左右，放大后的图有 500+px——不腾出高度的话
+        图表区可视高度只有 350px 左右，放大后的图有 500+px，不腾出高度的话
         多出来的部分全被裁掉，用户看到的可视高度一点没变，就变成"只往两边拉长"。
         只恢复我们自己收起的那次，用户手动收起的参数区不动。
         """

@@ -1,10 +1,10 @@
-//! 数据模型与协议解析。
-//! 严格对应 Python 侧 `--list-tools-json` 与 `--bridge` 输出（见 core/bridge.py）。
-//! 目标 Rust 1.77.2 / Win7：不用 1.78+ 特性。
+//! 协议里来来回回那些数据的结构，我都放这儿解析了。
+//! 字段是照着 Python 那边 `--list-tools-json` 和 `--bridge` 的输出一个个对出来的（见 core/bridge.py）。
+//! 跑的是 Rust 1.77.2 加 Win7，所以 1.78 以后的特性我一个没用。
 use serde::Deserialize;
 use serde_json::Value;
 
-// ---------- Manifest（工具清单）----------
+// ---------- 工具清单 ----------
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Manifest {
@@ -70,8 +70,8 @@ pub struct ParamSpec {
     pub default: Value,
     #[serde(default)]
     pub options: Vec<Value>,
-    /// 参数带 options_provider（如 crc_trend 日期/设备下拉），
-    /// UI 需调 param_options action 拉取动态选项。
+    /// 参数要是挂了 options_provider（像 crc_trend 的日期、设备下拉），
+    /// 我就把这个标记设上，界面看到它才去向 param_options 要实时选项。
     #[serde(default)]
     pub dynamic_options: bool,
     #[serde(default)]
@@ -112,9 +112,9 @@ impl ParamSpec {
     }
 }
 
-// ---------- 消息流（bridge stdout 逐行 JSON）----------
+// ---------- 消息流：bridge stdout 一行一条 JSON ----------
 
-/// bridge 输出的原始消息：{"type": "...", "payload": {...}}
+/// bridge 吐出来的原始消息，就是 {"type": "...", "payload": {...}} 这个样子
 #[derive(Debug, Clone, Deserialize)]
 pub struct RawMessage {
     #[serde(rename = "type")]
@@ -123,7 +123,7 @@ pub struct RawMessage {
     pub payload: Value,
 }
 
-/// 解析一行 JSON。空行/非法行返回 Err，调用方决定忽略还是记日志。
+/// 我解析一行 JSON，空行和坏行都当 Err 扔回去，忽略还是记日志让调用方自己定。
 pub fn parse_line(line: &str) -> Result<RawMessage, String> {
     let trimmed = line.trim();
     if trimmed.is_empty() { return Err("empty line".into()); }
@@ -177,7 +177,7 @@ pub struct ResultInfo {
     #[serde(default)] pub row: Vec<Value>,
 }
 
-// ---------- 图表结构化数据（B4：Python bridge 从 Figure/raw 提取）----------
+// ---------- 图表数据：Python 那边从 Figure/raw 里提好送过来的 ----------
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ChartData {
@@ -195,6 +195,7 @@ pub struct ChartData {
     #[serde(default)] pub x_label: String,
     #[serde(default)] pub y_label: String,
     #[serde(default)] pub no_reply: Vec<String>,
+    #[serde(default)] pub lines: Vec<String>,   // "notice" 型提示卡的文字行
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -211,14 +212,14 @@ pub struct ChartPayload {
     #[serde(default)] pub chartdata_unavailable: bool,
 }
 
-// ---------- hostscan 消息（U13：网段扫描可视化）----------
+// ---------- 网段扫描的消息 ----------
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct HostScanPayload {
     #[serde(default)] pub action: String,   // targets | cell | summary | deep
     #[serde(default)] pub ips: Vec<String>,
     #[serde(default)] pub ip: String,
-    /// cell 消息里是 bool（是否存活），summary 消息里是 i64（存活数）。
+    /// 这个字段我拿 serde_json::Value 接着：cell 消息里是 bool（活没活），summary 里是 i64（活了几个）。
     #[serde(default)] pub alive: serde_json::Value,
     #[serde(default)] pub rtt: Option<f64>,
     #[serde(default)] pub ttl: Option<i64>,
@@ -241,7 +242,7 @@ pub struct DeepInfo {
     #[serde(default)] pub smb: Option<serde_json::Value>,
 }
 
-// ---------- 定时 / 凭证管理（U14/U15/U16）----------
+// ---------- 定时和凭证管理 ----------
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct DailyConfig {
@@ -311,7 +312,7 @@ impl RawMessage {
         if self.msg_type != "hostscan" { return None; }
         serde_json::from_value(self.payload.clone()).ok()
     }
-    /// 结果行转字符串（数字/布尔/字符串统一展示）。
+    /// 结果行里的值我一律转成字符串，数字也好布尔也好，显示时不区分。
     pub fn row_to_strings(row: &[Value]) -> Vec<String> {
         row.iter().map(|v| match v {
             Value::Null => String::new(),
@@ -359,10 +360,10 @@ mod tests {
         assert_eq!(t.params[0].default_str(), "20");
         assert_eq!(t.params[0].min, Some(1.0));
         assert_eq!(t.params[1].options_str(), vec!["a", "b"]);
-        // dynamic_options 缺省 false（旧 manifest 兼容）
+        // 老清单里没这个字段，缺省我当 false，免得旧版本解析不了
         assert!(!t.params[0].dynamic_options);
         assert!(!t.params[1].dynamic_options);
-        // 带 dynamic_options 标记的参数（U5：UI 需调 param_options 拉取）
+        // 带 dynamic_options 标记的，界面要拿它去调 param_options（U5）
         let m2 = serde_json::from_str::<Manifest>(
             r#"{"app_version":"1","tool_api_version":"1.0","tools":[{
                 "id":"crc_trend","name":"CRC","version":"1","category":"c",
@@ -410,7 +411,7 @@ mod tests {
 
     #[test]
     fn ascii_escaped_protocol_line_round_trips_chinese() {
-        // 协议线 ensure_ascii 转义（修 Windows GBK 乱码）：\uXXXX 须还原为中文
+        // 协议线走的是 ensure_ascii 转义（当初为修 Windows 的 GBK 乱码），\uXXXX 得还原回中文
         let line = r#"{"type":"log","payload":{"level":"INFO","msg":"任务开始：演示"}}"#;
         let escaped = line.replace("任务开始：演示", "\\u4efb\\u52a1\\u5f00\\u59cb\\uff1a\\u6f14\\u793a");
         assert!(escaped.is_ascii(), "协议线应为纯 ASCII");
@@ -450,7 +451,7 @@ mod tests {
 
     #[test]
     fn parse_chartdata_bar_and_line() {
-        // bridge 输出：chart 消息 payload 含 title/key/chartdata（无 Figure）
+        // bridge 送来的 chart 消息，payload 里是 title/key/chartdata，Figure 它带不过来
         let bar = parse_line(r#"{"type":"chart","payload":{"title":"全局排行","key":"",
             "chartdata":{"kind":"bar","title":"全局排行","horizontal":true,
             "value_label":"CRC差值","labels":["GE0/1","GE0/2"],"values":[6576999,3409],

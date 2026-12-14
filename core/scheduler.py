@@ -1,19 +1,19 @@
 # -*- coding: utf-8 -*-
 """多任务定时调度器：每个工具都能各设一个定时点，到点自动执行。
 
-不是 Windows 计划任务——那是命令行备选（`scripts/install_task.bat`）。
-这里做的是：**应用开着的时候**，到点自己跑。
+不是 Windows 计划任务，那是命令行备选（`scripts/install_task.bat`）。
+这里做的是：应用开着的时候，到点自己跑。
 
 设计要点：
-- **一条配置一个工具**：`scripts/schedules.json` 里每个 tool_id 一条
+- 一条配置一个工具：`scripts/schedules.json` 里每个 tool_id 一条
   （{"enabled":bool, "at":"HH:MM", "params":{...}, "last":{...}}）；
   复合任务（每日流水线 采集+备份+对比）用特殊 key `daily_pipeline`；
-- **执行走子进程**：单工具用 `main.py --cli <tool_id> key=value`，
+- 执行走子进程：单工具用 `main.py --cli <tool_id> key=value`，
   流水线用 `scripts/daily_crc.py --config ...`。子进程崩了不影响界面，
   stdout 直接灌进「运行日志」；
-- **每 30 秒校一次时钟**：改系统时间、休眠唤醒都不会漏跑；
-- **一天只跑一次**：靠 last.date 判断，失败也记，避免 30 秒一次的重试风暴；
-- **状态可见**：running 里记着正在跑的任务与开始时间，界面能显示"运行中 xx（已用时 m:ss）"。
+- 每 30 秒校一次时钟：改系统时间、休眠唤醒都不会漏跑；
+- 一天只跑一次：靠 last.date 判断，失败也记，避免 30 秒一次的重试风暴；
+- 状态可见：running 里记着正在跑的任务与开始时间，界面能显示"运行中 xx（已用时 m:ss）"。
 """
 import json
 import os

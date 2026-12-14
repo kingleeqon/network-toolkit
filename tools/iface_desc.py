@@ -13,7 +13,7 @@ from infra.vendor_profiles import get_e1000, match_vendor
 
 # 各厂商「接口描述」命令（key 为 match_vendor 归一后的标准厂商 key）
 # 取值对齐原 addInterfaceDes 脚本：烽火用 show interface（与 CRC 采集的
-# show interface verbose 不同，属正常——两个工具用途不同）
+# show interface verbose 不同，属正常，两个工具用途不同）
 _DESC_CMDS = {
     "huawei": "display interface description",
     "h3c": "display interface description",
