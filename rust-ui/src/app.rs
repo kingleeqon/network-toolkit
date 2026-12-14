@@ -1924,14 +1924,17 @@ fn render_charts(ui: &mut egui::Ui, charts: &[ChartData], expanded: Option<usize
                         if !c.key.is_empty() {
                             ui.label(egui::RichText::new(&c.key).small().weak());
                         }
-                        // 原版卡片右上角那个 ⤢：点一下这张图高度翻倍，看细节
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button(if is_expanded { "⤡" } else { "⤢" })
-                                .on_hover_text(if is_expanded { "还原高度" } else { "放大这张图" })
-                                .clicked() {
-                                *want_expand = Some(i);
-                            }
-                        });
+                        // 原版卡片右上角那个 ⤢ 放大。egui 0.26 里在 horizontal 内做
+                        // right_to_left 实测画不出来（试了 with_layout 和 add_space 两种
+                        // 都被挤到可视区外），索性跟着标题走，位置不如原版但一定能看见。
+                        // 顺带一提：⤢/⤡ 这俩符号 Noto CJK 里没字形，得用汉字。
+                        ui.add_space(8.0);
+                        let label = if is_expanded { "还原" } else { "放大" };
+                        if ui.small_button(label)
+                            .on_hover_text(if is_expanded { "还原高度" } else { "放大这张图" })
+                            .clicked() {
+                            *want_expand = Some(i);
+                        }
                     });
                     ui.separator();
                     let h = if is_expanded { 420.0 } else { 220.0 };
