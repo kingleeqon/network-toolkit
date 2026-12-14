@@ -227,9 +227,15 @@ class CrcCompareTool(BaseTool):
                                   "或填写「自动取最近两日」的根目录")
 
         if not Path(t2).is_dir():
-            raise ConfigError("今日日志目录不存在：%s" % t2)
+            # 光说"不存在"用户不知道下一步干什么：最常见就是今天还没采集
+            raise ConfigError(
+                "今日日志目录不存在：%s\n"
+                "如果今天还没采集，先跑「接口日志采集」生成当天目录；"
+                "也可以把「今日日志目录」改成已有的日期目录。" % t2)
         if not Path(t1).is_dir():
-            raise ConfigError("昨日日志目录不存在：%s" % t1)
+            raise ConfigError(
+                "昨日日志目录不存在：%s\n"
+                "请选择一个确实有 .log 文件的日期目录作为对比基准。" % t1)
 
         date_str = _guess_date(t2)
 

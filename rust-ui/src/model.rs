@@ -401,10 +401,56 @@ impl RawMessage {
     }
 }
 
+/// 去掉首尾成对的引号（含中文引号）。
+/// 从资源管理器右键"复制为路径"粘过来是带双引号的，直接喂给 Python 会变成
+/// Windows 的 os error 123「文件名、目录名或卷标语法不正确」，而用户看到的
+/// 只是"目录不存在"，根本想不到是引号在作怪。
+fn strip_wrapping_quotes(t: &str) -> String {
+    let s = t.trim();
+    let count = s.chars().count();
+    if count >= 2 {
+        let first = s.chars().next().unwrap();
+        let last = s.chars().last().unwrap();
+        let paired = matches!((first, last),
+            ('"', '"') | ('\'', '\'') | ('“', '”') | ('‘', '’'));
+        if paired {
+            let start = first.len_utf8();
+            let end = s.len() - last.len_utf8();
+            if end >= start {
+                return s[start..end].trim().to_string();
+            }
+        }
+    }
+    s.to_string()
+}
+
+/// 路径类的清洗：去引号、去换行、去末尾多余的分隔符（盘符根 D:\ 保留）。
+pub fn clean_path(raw: &str) -> String {
+    let s = strip_wrapping_quotes(raw);
+    // 粘贴多行时只取第一段，别把整段多行字符串塞进参数
+    let first_line = s.split(['\n', '\r']).next().unwrap_or("").trim().to_string();
+    let stripped = first_line.trim_end_matches(['\\', '/']);
+    if stripped.len() >= 2 && stripped.ends_with(':') {
+        format!("{}\\", stripped)   // "D:" 这种盘符根补回分隔符
+    } else if stripped.is_empty() {
+        first_line
+    } else {
+        stripped.to_string()
+    }
+}
+
+/// 按参数类型清洗要发给 Python 的值。
+/// 路径类走 clean_path，其它只去首尾空白——文本参数里的空格可能是用户故意填的。
+pub fn clean_param(kind: &str, raw: &str) -> String {
+    match kind {
+        "file" | "dir" | "device_list" => clean_path(raw),
+        _ => raw.trim().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
     const DEMO_MANIFEST: &str = r#"{
         "app_version":"2.0","tool_api_version":"1.0",
         "category_order":["示例","检测类"],"load_errors":[],
@@ -620,5 +666,34 @@ mod tests {
         assert_eq!(cd2.key, "ping_latency");
         assert_eq!(cd2.series[0].points.len(), 2);
         assert_eq!(cd2.no_reply, vec!["10.0.0.3"]);
+    }
+
+    #[test]
+    fn clean_path_strips_resource_manager_quotes() {
+        // 资源管理器"复制为路径"的原样：带双引号，Python 那边就是 os error 123
+        assert_eq!(clean_path(r#""D:\test\CRC_OUT_2026-12-13""#), r"D:\test\CRC_OUT_2026-12-13");
+        assert_eq!(clean_path("  \"D:\\test\\a b\"  "), r"D:\test\a b");
+        assert_eq!(clean_path("‘C:\\x’"), r"C:\x");
+    }
+
+    #[test]
+    fn clean_path_keeps_drive_root_and_drops_trailing_sep() {
+        assert_eq!(clean_path("D:\\"), "D:\\");
+        assert_eq!(clean_path("D:/"), "D:\\");
+        assert_eq!(clean_path("D:\\test\\sub\\"), r"D:\test\sub");
+        assert_eq!(clean_path(""), "");
+    }
+
+    #[test]
+    fn clean_path_takes_first_line_of_multiline_paste() {
+        assert_eq!(clean_path("D:\\a\r\nD:\\b"), r"D:\a");
+    }
+
+    #[test]
+    fn clean_param_only_touches_path_kinds() {
+        assert_eq!(clean_param("text", "  hello world  "), "hello world");
+        assert_eq!(clean_param("dir", "\"D:\\out\""), r"D:\out");
+        // 文本参数中间的空格不能被吃掉
+        assert_eq!(clean_param("text", "a  b"), "a  b");
     }
 }

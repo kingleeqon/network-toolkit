@@ -3,8 +3,8 @@
 //! 对账清单里 UI 那部分（U1-U10、U20、U21）都在这了，图表和网段扫描是后来数据化做好才补上的。
 use network_toolkit_ui::bridge::{call_action, load_manifest, run_action, BridgeEvent, BridgeSession};
 use network_toolkit_ui::model::{
-    ChartData, ControlInfo, CredItem, DailyConfig, DeepInfo, HostScanPayload, Manifest, ParamSpec,
-    RawMessage, ScheduleEntry, Tool,
+    clean_param, clean_path, ChartData, ControlInfo, CredItem, DailyConfig, DeepInfo, HostScanPayload,
+    Manifest, ParamSpec, RawMessage, ScheduleEntry, Tool,
 };
 use eframe::egui;
 use serde::Deserialize;
@@ -110,6 +110,17 @@ struct NoticeState {
 #[derive(Clone, Copy, PartialEq)]
 enum NoticeKind { Info, Warn, Error }
 impl Default for NoticeKind { fn default() -> Self { NoticeKind::Info } }
+
+/// 环境体检窗口的状态。报告文本由 Python 侧 self_check 生成，
+/// 界面只负责显示、复制和重跑——判断逻辑全在 Python，方便单独验证。
+#[derive(Default)]
+struct SelfCheckState {
+    open: bool,
+    running: bool,
+    text: String,
+    msg: String,
+    rx: Option<Receiver<String>>,
+}
 
 /// 我自绘的文件/目录选择器。Win7 要兼容、又不想引 rfd 那种新依赖（MSRV 会飘），
 /// 干脆用 std::fs 列目录自己画：输入路径、进子目录、选文件或目录、回填参数框。
@@ -245,6 +256,10 @@ struct MainApp {
     control: Option<ControlInfo>,
     done_summary: Option<network_toolkit_ui::model::Stats>, // done 消息的 summary
     active_tab: String,
+    // Python stderr 尾巴：进程退出时拿它兜底报错，别再让崩溃无声无息
+    last_stderr: Option<String>,
+    // 环境体检窗口
+    selfcheck: SelfCheckState,
     // 外观相关的状态
     dark: bool,
     search_text: String,         // 工具树搜索（对齐原 search_var）
@@ -307,6 +322,8 @@ impl MainApp {
             control: None,
             done_summary: None,
             active_tab: "result".into(),
+            last_stderr: None,
+            selfcheck: SelfCheckState::default(),
             dark: true,
             search_text: String::new(),
             wip_notice: None,
@@ -408,11 +425,19 @@ impl MainApp {
             };
             return;
         }
+        // 参数按类型清洗再过桥：路径类的首尾引号在 Windows 上会变成 os error 123，
+        // 用户只会看到"目录不存在"，根本猜不到是引号。
+        let kinds: HashMap<String, String> = tool.params.iter()
+            .map(|p| (p.key.clone(), p.kind.clone())).collect();
         let params: Vec<(String, String)> = self
             .forms
             .get(&id)
-            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_param())).collect())
+            .map(|m| m.iter().map(|(k, v)| {
+                let kind = kinds.get(k).map(|s| s.as_str()).unwrap_or("");
+                (k.clone(), clean_param(kind, &v.as_param()))
+            }).collect())
             .unwrap_or_default();
+        self.last_stderr = None; // 新一轮开始，上一轮的异常尾巴别串过来
         match BridgeSession::spawn(&self.python, &self.app_dir, &id, &params) {
             Ok(s) => {
                 self.session = Some(s);
@@ -442,6 +467,37 @@ impl MainApp {
                 Ok(_) => self.push_log("WARN", "已下发取消指令".into()),
                 Err(e) => self.push_log("ERROR", format!("取消失败：{}", e)),
             }
+        }
+    }
+
+    /// 跑一次环境体检（Python 版本、依赖、文件、ping 能力）。
+    /// 这些判断全在 Python 侧做，Rust 只负责显示——那边能单独用命令行验证，
+    /// 不像界面里的逻辑只能靠肉眼。
+    fn start_selfcheck(&mut self) {
+        self.selfcheck.open = true;
+        self.selfcheck.running = true;
+        self.selfcheck.msg.clear();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let py = self.python.clone();
+        let dir = self.app_dir.clone();
+        std::thread::spawn(move || {
+            let text = match call_action(&py, &dir, "self_check", &[]) {
+                Ok(v) => v.get("text").and_then(|x| x.as_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("自检返回格式异常：{}", v)),
+                Err(e) => format!("自检执行失败：{}\n\n请确认 Python 能运行 {} 下的 main.py。", e, dir),
+            };
+            let _ = tx.send(text);
+        });
+        self.selfcheck.rx = Some(rx);
+    }
+
+    fn drain_selfcheck(&mut self) {
+        let got = self.selfcheck.rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(text) = got {
+            self.selfcheck.text = text;
+            self.selfcheck.running = false;
+            self.selfcheck.rx = None;
         }
     }
 
@@ -517,6 +573,13 @@ impl MainApp {
                 BridgeEvent::Exited(_) => finished = true,
                 BridgeEvent::IoError(e) => self.push_log("ERROR", format!("深度扫描读取失败：{}", e)),
                 BridgeEvent::BadLine(_) => {}
+                BridgeEvent::Stderr(text) => {
+                    // 深度扫描是独立进程，异常同样要留证
+                    let tail = stderr_error_tail(&text);
+                    if !tail.is_empty() {
+                        for l in tail.lines() { self.push_log("ERROR", l.to_string()); }
+                    }
+                }
             }
         }
         if finished { self.deep_rx = None; }
@@ -902,6 +965,7 @@ impl MainApp {
         };
         let cur = self.forms.get(&self.selected.clone().unwrap_or_default())
             .and_then(|m| m.get(&key)).map(|v| v.as_param()).unwrap_or_default();
+        let cur = clean_path(&cur); // 参数框里可能是带引号的粘贴值
         let start = if cur.is_empty() {
             let d = self.app_dir.clone();
             if std::path::Path::new(&d).is_dir() { d } else { "C:/".into() }
@@ -955,11 +1019,11 @@ impl MainApp {
     fn confirm_picker(&mut self) {
         let chosen = {
             let p = &self.picker;
-            let raw = p.path_input.trim();
+            let raw = clean_path(&p.path_input);
             if raw.is_empty() { return; }
-            let path = std::path::Path::new(raw);
+            let path = std::path::Path::new(&raw);
             // 相对路径我拼上当前目录
-            if path.is_absolute() { raw.to_string() }
+            if path.is_absolute() { raw.clone() }
             else {
                 std::path::Path::new(&p.current).join(raw).to_string_lossy().into_owned()
             }
@@ -1080,8 +1144,29 @@ impl MainApp {
                 }
                 BridgeEvent::BadLine(line) => self.push_log("WARN", format!("忽略坏行：{}", line)),
                 BridgeEvent::IoError(e) => self.push_log("ERROR", format!("读取失败：{}", e)),
+                BridgeEvent::Stderr(text) => { self.last_stderr = Some(text); }
                 BridgeEvent::Exited(code) => {
                     self.push_log("INFO", format!("子进程退出码：{}", code));
+                    // 非 0 退出就把 Python 的异常尾巴翻出来。以前 stderr 直接进 null，
+                    // Windows 上缺依赖/编码炸只表现成"跑完了，一行结果都没有"。
+                    if code != 0 {
+                        if let Some(txt) = self.last_stderr.take() {
+                            let tail = stderr_error_tail(&txt);
+                            if !tail.is_empty() {
+                                for l in tail.lines() { self.push_log("ERROR", l.to_string()); }
+                                if self.notice.open {
+                                    self.notice.body = format!("{}\n\n{}", self.notice.body, tail);
+                                } else {
+                                    self.notice = NoticeState {
+                                        open: true,
+                                        title: format!("Python 异常（退出码 {}）", code),
+                                        body: tail,
+                                        kind: NoticeKind::Error,
+                                    };
+                                }
+                            }
+                        }
+                    }
                     self.session = None; // 进程已结束，释放句柄
                 }
             }
@@ -1126,7 +1211,8 @@ impl eframe::App for MainApp {
             || !self.pending_preview_rxs.is_empty()
             || self.pending_files_rx.is_some()
             || !self.dyn_rxs.is_empty()
-            || self.deep_rx.is_some();
+            || self.deep_rx.is_some()
+            || self.selfcheck.running;
         if busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
@@ -1134,7 +1220,7 @@ impl eframe::App for MainApp {
         // 有弹窗开着时 Esc 先关弹窗，别把人正在填的表单顺带关了。
         let any_modal = self.notice.open || self.picker.open
             || self.history_dlg.open || self.daily_dlg.open
-            || self.schedule_dlg.open || self.cred_dlg.open;
+            || self.schedule_dlg.open || self.cred_dlg.open || self.selfcheck.open;
         if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
             self.fullscreen = !self.fullscreen;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
@@ -1148,6 +1234,7 @@ impl eframe::App for MainApp {
         self.drain_dyn_options();
         self.drain_preview();
         self.drain_result_files();
+        self.drain_selfcheck();
 
         // ===== 先把数据备好：闭包里要读的我都 clone 成局部的，闭包里就不攥着 &self 了 =====
         let python_label = self.python.clone();
@@ -1205,6 +1292,7 @@ impl eframe::App for MainApp {
         let mut want_export_log = false;
         let mut want_expand_chart: Option<usize> = None;
         let mut want_clear_logs = false;
+        let mut want_selfcheck = false;
         // 表单的局部值：[(参数key, 规格, 当前值, 是否启用)]
         let mut form_local: Vec<(String, ParamSpec, FormValue, bool)> = Vec::new();
         if let Some(t) = &tool {
@@ -1257,6 +1345,8 @@ impl eframe::App for MainApp {
                 if icon_button(ui, Icon::Clock, "定时设置") { want_open_daily = true; }
                 if icon_button(ui, Icon::Layers, "定时总览") { want_open_schedule = true; }
                 if icon_button(ui, Icon::Key, "凭证管理") { want_open_cred = true; }
+                // 环境体检：一键看 Python 版本/缺哪个包/ping 能不能打，别再猜
+                if icon_button(ui, Icon::Info, "自检") { want_selfcheck = true; }
                 ui.separator();
                 // 全局字号 A-/A+，对齐原 Python 的字体调节
                 if ui.button("A-").on_hover_text("缩小界面字体").clicked() { want_zoom = Some(-0.1); }
@@ -1583,6 +1673,11 @@ impl eframe::App for MainApp {
         render_file_picker(ctx, &mut self.picker, &mut picker_confirm);
         if picker_confirm { self.confirm_picker(); }
 
+        // 环境体检窗口
+        let mut want_selfcheck_rerun = false;
+        render_selfcheck_window(ctx, &mut self.selfcheck, &mut want_selfcheck_rerun);
+        if want_selfcheck_rerun { self.start_selfcheck(); }
+
         // ===== 到这儿把记下的意图统一执行掉 =====
         if want_toggle_theme { self.dark = !self.dark; }
         if let Some(dz) = want_zoom {
@@ -1660,6 +1755,7 @@ impl eframe::App for MainApp {
             self.load_result_files(id, String::new());
         }
         if let Some((key, spec)) = want_pick { self.open_picker(key, &spec); }
+        if want_selfcheck { self.start_selfcheck(); }
         if want_run { self.start_run(); }
         if want_cancel { self.cancel_run(); }
     }
@@ -2491,6 +2587,74 @@ fn render_history_window(
         });
 }
 
+/// 从 Python 的 stderr 里挑出真正有用的报错段。
+/// 平时 stderr 里混着 logging 的 INFO 行，整段丢给用户等于没说；
+/// 我先找 Traceback 起头的那一段，没有就退回最后几条含 Error/Exception 的行。
+fn stderr_error_tail(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut start: Option<usize> = None;
+    for (i, l) in lines.iter().enumerate().rev() {
+        if l.trim_start().starts_with("Traceback (most recent call last)") { start = Some(i); break; }
+    }
+    let picked: Vec<&str> = match start {
+        Some(i) => lines[i..].iter().copied().filter(|l| !l.trim().is_empty()).collect(),
+        None => {
+            let tail: Vec<&str> = lines.iter().rev()
+                .filter(|l| {
+                    let t = l.to_lowercase();
+                    t.contains("error") || t.contains("exception") || t.contains("traceback")
+                        || t.contains("no module") || t.contains("cannot")
+                })
+                .take(12).copied().collect();
+            tail.into_iter().rev().collect()
+        }
+    };
+    let mut s = picked.join("\n");
+    // 异常栈可能上千行，我留最后 1500 字，关键信息都在末尾
+    let n = s.chars().count();
+    if n > 1500 {
+        s = s.chars().skip(n - 1500).collect();
+    }
+    s
+}
+
+/// 环境体检窗口。报告是 Python 侧生成的纯文本，我按行画出来，
+/// 用户点"复制报告"就能整段发出来——省得再问"你那边到底是什么环境"。
+fn render_selfcheck_window(
+    ctx: &egui::Context,
+    st: &mut SelfCheckState,
+    want_rerun: &mut bool,
+) {
+    if !st.open { return; }
+    egui::Window::new("环境自检")
+        .open(&mut st.open)
+        .resizable(true)
+        .default_size(egui::vec2(720.0, 560.0))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("重新检测").clicked() { *want_rerun = true; }
+                if ui.button("复制报告").clicked() {
+                    ui.output_mut(|o| o.copied_text = st.text.clone());
+                    st.msg = "已复制到剪贴板".into();
+                }
+                if st.running { ui.spinner(); ui.label("检测中…"); }
+            });
+            if !st.msg.is_empty() {
+                ui.label(egui::RichText::new(&st.msg).small().weak());
+            }
+            ui.separator();
+            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                if st.text.is_empty() {
+                    ui.label(if st.running { "正在检测环境…" } else { "点「重新检测」生成报告" });
+                } else {
+                    for line in st.text.lines() {
+                        ui.label(egui::RichText::new(line).monospace().size(12.0));
+                    }
+                }
+            });
+        });
+}
+
 /// 我自绘的文件/目录选择器。不引 rfd 是为了守住 Win7 兼容和 Rust 1.77 的 MSRV。
 /// 用 std::fs 列目录：路径框可直接粘贴，列表双击进子目录/选文件，确定回填。
 fn render_file_picker(ctx: &egui::Context, st: &mut FilePickerState, confirm: &mut bool) {
@@ -2504,12 +2668,13 @@ fn render_file_picker(ctx: &egui::Context, st: &mut FilePickerState, confirm: &m
     let mut nav_into: Option<String> = None;
     let mut nav_up = false;
     let mut do_refresh = false;
+    let mut from_input = false; // 这次刷新是不是路径框改出来的（要拿 path_input 当目录）
     egui::Window::new(title).collapsible(false).resizable(true)
         .default_size(egui::vec2(560.0, 460.0))
         .show(ctx, |ui| {
             ui.label("路径（可直接输入或粘贴）：");
             let changed = ui.text_edit_singleline(&mut st.path_input).changed();
-            if changed { do_refresh = true; }
+            if changed { do_refresh = true; from_input = true; }
             ui.horizontal(|ui| {
                 if ui.button("↑ 上级").clicked() { nav_up = true; }
                 if ui.button("刷新列表").clicked() { do_refresh = true; }
@@ -2542,16 +2707,23 @@ fn render_file_picker(ctx: &egui::Context, st: &mut FilePickerState, confirm: &m
     if nav_up {
         if let Some(parent) = std::path::Path::new(&st.current).parent() {
             st.current = parent.to_string_lossy().into_owned();
+            st.path_input = st.current.clone();
         }
         do_refresh = true;
     }
     if let Some(dir) = nav_into {
-        st.current = dir;
+        st.current = dir.clone();
+        st.path_input = dir;
         do_refresh = true;
     }
     if do_refresh {
         // 复用已有的列目录逻辑：这里直接内联，因为 refresh_picker_entries 在 impl 里
-        let dir = st.current.clone();
+        // 关键：从路径框改出来的刷新必须拿 path_input 当目录。以前这里永远读 current，
+        // 用户粘贴的路径根本没生效，列表和报错都对着那个旧目录。
+        let raw = if from_input { st.path_input.clone() } else { st.current.clone() };
+        let dir = clean_path(&raw);
+        st.current = dir.clone();
+        st.path_input = dir.clone();
         match std::fs::read_dir(&dir) {
             Ok(rd) => {
                 let mut dirs = Vec::new();
@@ -2567,7 +2739,10 @@ fn render_file_picker(ctx: &egui::Context, st: &mut FilePickerState, confirm: &m
                 st.entries = dirs;
                 st.err.clear();
             }
-            Err(e) => { st.entries.clear(); st.err = format!("无法读取目录：{}", e); }
+            Err(e) => {
+                st.entries.clear();
+                st.err = format!("无法读取目录：{}（当前路径：{}）", e, dir);
+            }
         }
     }
 }

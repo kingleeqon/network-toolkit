@@ -358,6 +358,8 @@ _MANAGE_ACTIONS = {
     "device_list_preview", "list_output_files", "open_output_dir",
     # 参数区右侧的历史结果列表 + 双击载入
     "tool_list_files", "tool_load_file", "open_path",
+    # 环境体检：缺包/缺文件/ping 被拦，一眼看清（不再靠猜）
+    "self_check",
 }
 
 
