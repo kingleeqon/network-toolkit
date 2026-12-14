@@ -1239,6 +1239,18 @@ fn render_charts(ui: &mut egui::Ui, charts: &[ChartData]) {
                     match c.kind.as_str() {
                         "line" => render_line_chart(ui, c),
                         "bar" => render_bar_chart(ui, c),
+                        "notice" => {
+                            // 提示卡（历史数据不足 / 暂无数据）：居中显示文字，不用坐标轴
+                            ui.vertical_centered(|ui| {
+                                for (i, line) in c.lines.iter().enumerate() {
+                                    if i == 0 {
+                                        ui.label(egui::RichText::new(line).strong().color(crate::theme::WARN));
+                                    } else {
+                                        ui.label(egui::RichText::new(line).small().weak());
+                                    }
+                                }
+                            });
+                        }
                         _ => { ui.label("未知图表类型"); }
                     }
                 });

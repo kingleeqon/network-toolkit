@@ -195,6 +195,7 @@ pub struct ChartData {
     #[serde(default)] pub x_label: String,
     #[serde(default)] pub y_label: String,
     #[serde(default)] pub no_reply: Vec<String>,
+    #[serde(default)] pub lines: Vec<String>,   // "notice" 型提示卡的文字行
 }
 
 #[derive(Debug, Clone, Deserialize)]

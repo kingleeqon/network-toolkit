@@ -120,4 +120,27 @@ def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 return data
         except Exception:
             pass
+        # 无 hover 数据的提示卡（如「历史数据不足」「暂无数据」）：
+        # 提取 ax.texts 的文字，产出 notice 型数据，避免 Rust 侧显示「未知图表类型」
+        try:
+            data = _notice_to_data(fig, title)
+            if data:
+                data["key"] = key
+                return data
+        except Exception:
+            pass
     return None
+
+
+def _notice_to_data(fig: Any, title: str) -> Optional[Dict[str, Any]]:
+    """把纯文字 Figure（axis off 的提示卡）转成 notice 型数据。"""
+    axes = getattr(fig, "axes", None) or []
+    texts: List[str] = []
+    for ax in axes:
+        for t in (getattr(ax, "texts", None) or []):
+            s = str(getattr(t, "get_text", lambda: "")())
+            if s.strip():
+                texts.append(s.strip())
+    if not texts:
+        return None
+    return {"kind": "notice", "title": title, "lines": texts}
