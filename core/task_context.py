@@ -67,6 +67,17 @@ class TaskContext:
             import sys
             print("[WARN] 运行日志写入失败：%s" % exc, file=sys.stderr)
 
+    def close(self):
+        """关掉 run.log/error.log 句柄（引擎收尾时调用，防 Windows 文件锁泄漏）。"""
+        for attr in ("_run_log", "_err_log"):
+            handle = getattr(self, attr, None)
+            if handle is not None:
+                try:
+                    handle.close()
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
     def report_current(self, label):
         """上报"当前正在处理的条目"，界面进度区实时显示（不刷日志）。"""
         try:
@@ -103,7 +114,12 @@ class TaskContext:
     def run_parallel(self, items, worker, result_columns=None, max_workers=10, item_label=lambda x: getattr(x, "ip", str(x))):
         """并发处理 items，逐项 emit result 与 progress。
 
-        worker(item) -> row(list) 或 (row, status)；抛异常时由框架归类失败原因。
+        worker(item) 可返回：
+        - row(list)：单行；
+        - (row, status)：单行 + 指定状态；
+        - [row, row, ...] 或 ([row, ...], status)：多行（一台设备多个
+          接口/检查项时用，避免只保留第一行丢数据）。
+        抛异常时由框架归类失败原因并补一行失败行。
         """
         total = len(items)
         self._total = total
@@ -129,8 +145,21 @@ class TaskContext:
                 row = out
                 if isinstance(out, tuple) and len(out) == 2:
                     row, status = out
-                self._emit_result(item, row, status, columns)
-                results.append((item, status))
+                # 多行：row 是「行的列表」（每行本身是 list/tuple）
+                if (isinstance(row, list) and row
+                        and all(isinstance(r, (list, tuple)) for r in row)):
+                    for one in row:
+                        self._emit_result(item, list(one), status, columns)
+                        results.append((item, status))
+                elif isinstance(row, list) and not row:
+                    # worker 返回空列表 = 没产出任何行，不能静默消失
+                    self.log("%s 未产出任何结果行" % item_label(item),
+                             level="ERROR", ip=getattr(item, "ip", None))
+                    self._emit_result(item, None, ItemStatus.FAIL_PARSE, columns)
+                    results.append((item, ItemStatus.FAIL_PARSE))
+                else:
+                    self._emit_result(item, row, status, columns)
+                    results.append((item, status))
             except Exception as exc:  # 设备级异常隔离
                 status = map_fail_reason(exc)
                 self.log("%s 执行失败：%s: %s" % (item_label(item), type(exc).__name__,
@@ -188,9 +217,15 @@ class TaskContext:
         if row is None:
             row = self._fallback_row(item, columns)
         if columns and len(row) != len(columns):
-            self.log("结果行列数不匹配（期望 %d，实际 %d），已丢弃该行" % (len(columns), len(row)),
+            # 列数不匹配是工具 bug：不能静默丢行（统计与结果会对不上），
+            # 补一行失败行保住计数，原始行内容记进日志便于定位
+            self.log("结果行列数不匹配（期望 %d，实际 %d），已记为解析失败：%r"
+                     % (len(columns), len(row), row),
                      level="ERROR", ip=getattr(item, "ip", None))
-            return
+            status = ItemStatus.FAIL_PARSE
+            payload["status"] = status.value
+            payload["fail_reason"] = status_text(status)
+            row = self._fallback_row(item, columns)
         row = list(row)
         # 「状态」「失败原因」两列由框架统一填中文文案，工具无需关心
         for i, col in enumerate(columns or []):

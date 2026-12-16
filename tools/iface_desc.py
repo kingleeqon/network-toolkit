@@ -5,7 +5,7 @@
 导出结果。复用框架连接层与并发能力。
 """
 import re
-import time
+import threading
 
 from core.tool_base import BaseTool, ParamSpec
 from infra.connector import run_e1000
@@ -57,6 +57,7 @@ class IfaceDescTool(BaseTool):
         concurrency = int(params.get("concurrency", 10))
         timeout = int(params.get("timeout", 30))
         warned_vendors = set()
+        warned_lock = threading.Lock()
 
         def worker(dev):
             # 先归一厂商再查命令：清单里写「华为/锐捷/ruijie_os」都能命中
@@ -64,8 +65,10 @@ class IfaceDescTool(BaseTool):
             cmd = _DESC_CMDS.get(key)
             if not cmd:
                 raw = dev.vendor or "(空)"
-                if raw not in warned_vendors:
+                with warned_lock:
+                    first_warn = raw not in warned_vendors
                     warned_vendors.add(raw)
+                if first_warn:
                     ctx.log("厂商「%s」未收录接口描述命令，回退华为命令" % raw, level="WARN")
                 cmd = _DESC_CMDS["huawei"]
             with ctx.open_session(dev, timeout=timeout) as session:
@@ -78,12 +81,15 @@ class IfaceDescTool(BaseTool):
             return self._parse(text, dev)
 
         def row_worker(dev):
-            # 返回可能有多行：用单行聚合结果（多接口用分号拼接），保证与列等长
+            # 一台设备多个聚合接口就返回多行（框架 run_parallel 支持多行），
+            # 以前只取 parsed[0]，其余接口静默丢失
             parsed = worker(dev)
             if not parsed:
-                return [dev.hostname, dev.ip, "", "", "", ""]
-            first = parsed[0]
-            return [dev.hostname, dev.ip, first[0], first[1], "", ""]
+                from core.message import ItemStatus
+                return ([[dev.hostname, dev.ip, "", "未解析到聚合接口描述", "", ""]],
+                        ItemStatus.PARTIAL_OK)
+            return [[dev.hostname, dev.ip, iface, desc, "", ""]
+                    for iface, desc in parsed]
 
         ctx.log("开始采集接口描述：%d 台设备" % len(devices))
         ctx.run_parallel(devices, row_worker, result_columns=self.result_columns,
@@ -102,8 +108,7 @@ class IfaceDescTool(BaseTool):
                     d = re.search(_DESC_PATTERN, remaining)
                     if d:
                         desc_type = d.group(1)
+                        # 描述保留全量：含空格的描述以前在第一个空格处被截断
                         desc = d.group(2).strip()
-                        if " " in desc:
-                            desc = desc.split(" ")[0]
                         results.append((interface, "%s%s" % (desc_type, desc)))
         return results

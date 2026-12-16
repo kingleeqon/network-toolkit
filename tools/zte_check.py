@@ -28,7 +28,9 @@ class ZteCheckTool(BaseTool):
     # 设备清单跑完必须有行；0 行说明一台都没处理 → 判失败
     empty_result_ok = False
 
-    result_columns = ["IP", "设备名", "检查项", "状态", "详情", "失败原因"]
+    # 「检查结果」是业务结论（PASS/WARNING/FAIL），与框架保留列「状态」
+    # 分开：以前共用「状态」列，框架会把 PASS/FAIL 覆盖成「成功」
+    result_columns = ["IP", "设备名", "检查项", "检查结果", "详情", "状态", "失败原因"]
 
     def run(self, params, ctx, emit):
         devices = ctx.load_devices(params.get("devices"))
@@ -45,18 +47,23 @@ class ZteCheckTool(BaseTool):
                 brief = session.send("show interface brief", timeout=timeout)
                 snmp = session.send("show running-config | include snmp", timeout=timeout)
 
-            # 接口描述检查
-            for iface in self._check_interfaces(brief):
+            # 接口描述检查：逐接口明细全部输出（框架支持多行返回），
+            # 以前明细生成后被汇总行丢弃，用户定位不到问题接口
+            ifaces = self._check_interfaces(brief)
+            if not ifaces:
+                rows.append([dev.ip, dev.hostname, "接口描述", "FAIL",
+                             "未从 show interface brief 解析到任何关注接口，"
+                             "回显格式可能不匹配", "", ""])
+            for iface in ifaces:
                 rows.append([dev.ip, dev.hostname, "接口:%s" % iface["name"],
-                             "PASS" if iface["status"] == "PASS" else iface["status"],
-                             iface.get("message", ""), ""])
+                             iface["status"], iface.get("message", ""), "", ""])
             # SNMP 检查
             s = self._check_snmp(snmp)
             rows.append([dev.ip, dev.hostname, "SNMP配置", s["status"],
-                         "; ".join(s["details"]), ""])
-
-            # 返回多行会与 result_columns 冲突，取一行摘要 + 其余写日志
-            return self._summarize(dev, rows)
+                         "; ".join(s["details"]), "", ""])
+            # 汇总行放最后，detail 点名失败/警告的检查项
+            rows.append(self._summarize(dev, rows))
+            return rows
 
         ctx.log("开始检查：%d 台设备" % len(devices))
         ctx.run_parallel(devices, worker, result_columns=self.result_columns,
@@ -68,7 +75,10 @@ class ZteCheckTool(BaseTool):
         warns = [r for r in rows if r[3] == "WARNING"]
         status = "FAIL" if fails else ("WARNING" if warns else "PASS")
         detail = "%d 失败 / %d 警告" % (len(fails), len(warns))
-        return [dev.ip, dev.hostname, "汇总", status, detail, ""]
+        bad = [r[2] for r in fails + warns]
+        if bad:
+            detail += "；问题项：" + "、".join(bad)
+        return [dev.ip, dev.hostname, "汇总", status, detail, "", ""]
 
     @staticmethod
     def _check_interfaces(output):
