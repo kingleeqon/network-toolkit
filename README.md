@@ -63,7 +63,7 @@ python main.py --selftest   # 无界面冒烟：验证队列/并发/异常隔离
 python main.py --cli <tool_id> key=value ...  # 无界面运行指定工具（参数 key=value）
 python scripts/prune_output.py               # 清理 output/ 过期任务目录（默认干跑）
 python scripts/backfill_crc_index.py         # 给历史 CRC 结果补生成 .json 索引（秒开）
-python tests/run_all.py                      # 跑全部回归脚本（仅开发机有 tests/）
+python -m unittest discover -s tests -v     # 跑入库回归测试（脱敏样本）
 ```
 
 首次建议先跑 `--selftest`：它用内置的**演示工具**（不连真实设备）跑完整链路，
@@ -222,8 +222,8 @@ network-toolkit/
 │   └── push_via_api.py     # 通过 GitHub API 推送（内部脚本，不入库）
 └── output/                # 结果输出：output/{tool_id}/{时间戳}_{task}/...
 
-> `tests/`（本地回归脚本）**不入库**，只在开发机上保留、已被 .gitignore 忽略。
-> 它不属于程序本体，运行完全不依赖；内容与用途见 tests/README_本地测试.md。
+> `tests/` 是入库的脱敏样本回归测试（unittest/pytest 均可跑），不连真实设备。
+> 它不属于程序本体，运行完全不依赖。
 ```
 
 ## 4. 如何接入一个新工具（照抄 demo_scan.py）
@@ -379,7 +379,7 @@ python main.py --selftest   # Headless smoke test: queue / concurrency / failure
 python main.py --cli <tool_id> key=value ...  # Run a tool headlessly (parameters as key=value)
 python scripts/prune_output.py               # Clean expired task directories in output/ (dry run by default)
 python scripts/backfill_crc_index.py         # Generate .json indexes for historical CRC results (fast open)
-python tests/run_all.py                      # Run all regression scripts (tests/ is dev-machine only)
+python -m unittest discover -s tests -v     # Run tracked regression tests (sanitized samples)
 ```
 
 Run `--selftest` first: it uses the built-in **demo tool** (no real devices) to exercise the full pipeline,
@@ -538,8 +538,8 @@ network-toolkit/
 └── output/                      # Results: output/{tool_id}/{timestamp}_{task}/...
 ```
 
-> `tests/` (local regression scripts) is **not tracked by git**; it exists only on dev machines and is ignored via .gitignore.
-> It is not part of the program and is not needed at runtime; see `tests/README_本地测试.md` for its purpose.
+> `tests/` holds tracked regression tests with sanitized samples (unittest/pytest), never touching real devices.
+> It is not part of the program and is not needed at runtime.
 
 ### 4. Adding a new tool (copy demo_scan.py)
 

@@ -93,8 +93,8 @@
 | `ip_extract` | 接口IP/管理口提取 [wip] | folder:dir(必); mode:choice(接口地址/管理环回口) | 9 | |
 | `session_extract` | 会话信息提取 [wip] | folder:dir(必); mode:choice(主机信息/仅文件名) | 5 | |
 | `session_rename` | 会话Hostname修改 [wip] | folder:dir(必); manifest:file(必) | 5 | |
-| `session_sync` | 会话配置同步 [wip] | base_file:file(必); folder:dir(必) | 4 | |
-| `zte_check` | 中兴交换机合规检查 [wip] | devices:device_list(必); concurrency:int(10,1-50); timeout:int(30,5-300) | 6 | |
+| `session_sync` | 会话配置同步 [wip] | base_file:file(必); folder:dir(必) | 5 | 含「未同步字段」列 |
+| `zte_check` | 中兴交换机合规检查 [wip] | devices:device_list(必); concurrency:int(10,1-50); timeout:int(30,5-300) | 7 | 逐接口明细多行；合规结论在「检查结果」列 |
 | `ip_calc` | IP/CIDR转换计算 [wip] | input_file:file(必) | 7 | |
 
 > **wip 工具说明**：`iface_desc`/`ip_calc`/`ip_extract`/`session_*`/`zte_check` 在 Python 侧标记为「开发中」，点击只提示不进入。用户要求全量保留——Rust 侧同样保留其行为（可跑通则开放，未完善则保持 wip 提示），**任何工具都不删除、不静默丢弃**。
