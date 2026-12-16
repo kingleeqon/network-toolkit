@@ -120,6 +120,10 @@ class TaskEngine:
                 else:
                     self.stats["fail"] += 1
                     self.fail_reason_count[status_value] = self.fail_reason_count.get(status_value, 0) + 1
+        if t == MsgType.ERROR:
+            # 工具主动 emit error = 任务级失败（如参数非法、依赖缺失），
+            # 以前 _errored 不置位，0 行时还会判 SUCCEEDED，退出码骗人
+            self._errored = True
         if t == MsgType.DONE:
             self._closed.set()
         self.queue.put({"type": t, "payload": payload})
@@ -229,6 +233,8 @@ class TaskEngine:
             "level": "INFO",
             "msg": "任务结束：%s（成功 %d / 失败 %d / 跳过 %d）" % (self.state, success, fail, self.stats["skipped"]),
         })
+        if self.ctx is not None:
+            self.ctx.close()
 
     def _write_audit(self, summary):
         from core.result_writer import app_data_dir

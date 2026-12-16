@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from core.errors import ConfigError
 from infra.ini_utils import (
     backup_ini, extract_field, iter_ini_files, read_ini_with_encoding,
     replace_fields_detailed, write_ini_atomic,
@@ -162,7 +163,7 @@ class TestSessionSync(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             base, folder = self._setup(td)
             ctx = FakeCtx(Path(td) / "out")
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(ConfigError):
                 SessionSyncTool().run(
                     {"base_file": str(base), "folder": str(folder)}, ctx, ctx.emit)
 
@@ -232,7 +233,7 @@ class TestSessionRename(unittest.TestCase):
             folder = Path(td) / "sessions"
             folder.mkdir()
             ctx = FakeCtx(Path(td) / "out")
-            with self.assertRaises(ValueError):
+            with self.assertRaises(ConfigError):
                 SessionRenameTool().run(
                     {"folder": str(folder), "manifest": str(Path(td) / "nope.csv")},
                     ctx, ctx.emit)

@@ -12,6 +12,7 @@ import ipaddress
 import re
 from pathlib import Path
 
+from core.errors import ConfigError
 from core.tool_base import BaseTool, ParamSpec
 from infra.ini_utils import (
     backup_ini, extract_field, read_ini_with_encoding,
@@ -103,10 +104,10 @@ class SessionRenameTool(BaseTool):
     def run(self, params, ctx, emit):
         folder = Path(params.get("folder") or "")
         if not folder.is_dir():
-            raise ValueError("会话目录不存在：%s" % (folder or "(空)"))
+            raise ConfigError("会话目录不存在：%s" % (folder or "(空)"))
         rows = self._load_manifest(params.get("manifest"), ctx)
         if not rows:
-            raise RuntimeError("修改清单为空（除表头外无数据行）：%s"
+            raise ConfigError("修改清单为空（除表头外无数据行）：%s"
                                % params.get("manifest"))
 
         results = []
@@ -193,7 +194,7 @@ class SessionRenameTool(BaseTool):
         CSV 用标准库（无 pandas 也能读）；xlsx 用 openpyxl；老 .xls 才需要 pandas。
         """
         if not path or not Path(path).is_file():
-            raise ValueError("修改清单不存在：%s" % (path or "(空)"))
+            raise ConfigError("修改清单不存在：%s" % (path or "(空)"))
         suffix = Path(path).suffix.lower()
         raw_rows = []
         if suffix == ".csv":
@@ -205,13 +206,13 @@ class SessionRenameTool(BaseTool):
                 except UnicodeDecodeError:
                     continue
             if text is None:
-                raise RuntimeError("清单 CSV 编码无法识别（试过 UTF-8/GBK）：%s" % path)
+                raise ConfigError("清单 CSV 编码无法识别（试过 UTF-8/GBK）：%s" % path)
             raw_rows = list(csv.reader(text.splitlines()))
         elif suffix == ".xlsx":
             try:
                 from openpyxl import load_workbook
             except ImportError:
-                raise RuntimeError("缺少 openpyxl，无法读取 xlsx 清单；"
+                raise ConfigError("缺少 openpyxl，无法读取 xlsx 清单；"
                                    "请安装 openpyxl 或把清单另存为 CSV")
             wb = load_workbook(str(path), read_only=True, data_only=True)
             try:
@@ -223,12 +224,12 @@ class SessionRenameTool(BaseTool):
             try:
                 import pandas as pd
             except ImportError:
-                raise RuntimeError("缺少 pandas，无法读取老格式 .xls 清单；"
+                raise ConfigError("缺少 pandas，无法读取老格式 .xls 清单；"
                                    "请另存为 .xlsx 或 CSV")
             df = pd.read_excel(path, header=None)
             raw_rows = df.values.tolist()
         else:
-            raise ValueError("清单格式不支持（仅 .xlsx/.xls/.csv）：%s" % path)
+            raise ConfigError("清单格式不支持（仅 .xlsx/.xls/.csv）：%s" % path)
 
         rows = []
         for raw in raw_rows[1:]:  # 首行表头

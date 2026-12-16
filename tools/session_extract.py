@@ -1,10 +1,17 @@
 # -*- coding: utf-8 -*-
 """SecureCRT 会话信息提取（收敛 IniToNameandIP.py、getIpHostname.py、filesToexcel.py）。
 
-从 .ini 会话文件提取 Username/Hostname（及可选字段），导出 Excel/CSV。
+从 .ini 会话文件提取 Username/Hostname，导出 Excel（无 openpyxl 降级 CSV）。
+不依赖 pandas；结果行先 emit 再落盘。
 """
+from pathlib import Path
+
+from core.errors import ConfigError
+from core.result_writer import export_rows
 from core.tool_base import BaseTool, ParamSpec
 from infra.ini_utils import read_ini, extract_field, iter_ini_files
+
+_MODES = ("主机信息", "仅文件名")
 
 
 class SessionExtractTool(BaseTool):
@@ -26,48 +33,56 @@ class SessionExtractTool(BaseTool):
                   help="主机信息：文件名+Username+Hostname；仅文件名：只列文件名"),
     ]
 
+    empty_result_ok = False
+
     result_columns = ["文件名", "Username", "Hostname", "状态", "失败原因"]
 
     def run(self, params, ctx, emit):
-        folder = params["folder"]
+        folder = Path(params.get("folder") or "")
         mode = params.get("mode", "主机信息")
+        if mode not in _MODES:
+            raise ConfigError("提取内容非法：%r（可选：%s）" % (mode, "、".join(_MODES)))
+        if not folder.is_dir():
+            raise ConfigError("会话目录不存在：%s" % (folder or "(空)"))
 
         files = iter_ini_files(folder, recursive=True)
         if not files:
-            ctx.log("目录下未找到 .ini 文件", level="WARN")
-            emit("done", {"summary": {"total": 0}})
-            return
+            raise ConfigError("目录下未找到 .ini 文件：%s" % folder)
 
         rows = []
         for path in files:
+            if ctx.cancel_event.is_set():
+                ctx.log("已取消，剩余文件未提取", level="WARN")
+                break
             name = path.stem
             if mode == "仅文件名":
-                rows.append([name, "", "", "", ""])
-                continue
-            content = read_ini(path)
-            if content is None:
-                rows.append([name, "编码错误", "编码错误", "失败", "无法解码"])
-                continue
-            username = extract_field(content, "username") or "未找到"
-            hostname = extract_field(content, "hostname") or "未找到"
-            rows.append([name, username, hostname, "", ""])
+                row, status = [name, "", "", "成功", ""], "OK"
+            else:
+                content = read_ini(path)
+                if content is None:
+                    # 数据列留空，原因进失败原因列，不污染 Username/Hostname
+                    row, status = [name, "", "", "失败", "无法读取/解码"], "FAIL_PARSE"
+                else:
+                    username = extract_field(content, "username")
+                    hostname = extract_field(content, "hostname")
+                    missing = [label for label, val in
+                               (("Username", username), ("Hostname", hostname))
+                               if not val]
+                    if missing:
+                        row = [name, username or "未找到", hostname or "未找到",
+                               "部分成功", "未找到：%s" % "、".join(missing)]
+                        status = "PARTIAL_OK"
+                    else:
+                        row, status = [name, username, hostname, "成功", ""], "OK"
+            rows.append(row)
+            emit("result", {"row": row, "status": status})
 
-        out = ctx.output_dir / "result.xlsx"
+        out_path = None
         try:
-            import pandas as pd
-            df = pd.DataFrame(rows, columns=self.result_columns)
-            df.to_excel(str(out), index=False)
+            out_path = export_rows(rows, self.result_columns,
+                                   str(ctx.output_dir / "result.xlsx"))
         except Exception as e:
-            ctx.log("Excel 导出失败，降级 CSV: %s" % e, level="WARN")
-            import csv
-            out = ctx.output_dir / "result.csv"
-            with open(str(out), "w", encoding="utf-8-sig", newline="") as f:
-                w = csv.writer(f)
-                w.writerow(self.result_columns)
-                w.writerows(rows)
-
-        # 结果表展示真实明细行
-        for r in rows:
-            emit("result", {"row": r, "status": "OK" if r[3] != "失败" else "FAIL_PARSE"})
-        ctx.log("提取完成：%d 个文件 -> %s" % (len(files), out))
-        emit("done", {"summary": {"total": len(files)}})
+            ctx.log("结果导出失败（结果行已在结果表与 result.json 中）：%s" % e,
+                    level="ERROR")
+        ctx.log("提取完成：%d 个文件 -> %s" % (len(rows), out_path or "(导出失败)"))
+        emit("done", {"summary": {"total": len(rows)}})

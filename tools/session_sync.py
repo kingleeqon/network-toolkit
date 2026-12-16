@@ -8,6 +8,7 @@
 import csv
 from pathlib import Path
 
+from core.errors import ConfigError
 from core.tool_base import BaseTool, ParamSpec
 from infra.ini_utils import (
     backup_ini, extract_field, iter_ini_files, read_ini, read_ini_with_encoding,
@@ -43,13 +44,13 @@ class SessionSyncTool(BaseTool):
         base = Path(params.get("base_file") or "")
         folder = Path(params.get("folder") or "")
         if not str(base) or not base.is_file():
-            raise ValueError("基准配置文件不存在：%s" % (base or "(空)"))
+            raise ConfigError("基准配置文件不存在：%s" % (base or "(空)"))
         if not folder.is_dir():
-            raise ValueError("目标会话目录不存在：%s" % (folder or "(空)"))
+            raise ConfigError("目标会话目录不存在：%s" % (folder or "(空)"))
 
         base_content = read_ini(base)
         if base_content is None:
-            raise RuntimeError("基准文件无法读取：%s" % base)
+            raise ConfigError("基准文件无法读取：%s" % base)
 
         # 从基准文件提取各配置项的值；缺失的逐项 WARN，不假装全同步了
         base_values = {}
@@ -64,13 +65,13 @@ class SessionSyncTool(BaseTool):
             ctx.log("基准文件缺少以下配置项，将不会同步：%s"
                     % "、".join(missing_in_base), level="WARN")
         if not base_values:
-            raise RuntimeError("基准文件中未找到任何可同步的配置项：%s" % base)
+            raise ConfigError("基准文件中未找到任何可同步的配置项：%s" % base)
 
         base_resolved = base.resolve()
         files = [p for p in iter_ini_files(folder, recursive=True)
                  if p.resolve() != base_resolved]
         if not files:
-            raise RuntimeError("目标目录下未找到 .ini 会话文件（基准文件本身不算）：%s" % folder)
+            raise ConfigError("目标目录下未找到 .ini 会话文件（基准文件本身不算）：%s" % folder)
 
         ctx.log("将同步 %d 个配置项到 %d 个会话文件" % (len(base_values), len(files)))
 

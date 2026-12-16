@@ -19,6 +19,7 @@ import math
 import threading
 from pathlib import Path
 
+from core.errors import ConfigError
 from core.tool_base import BaseTool, ParamSpec
 from infra import crc_history as ch
 
@@ -358,15 +359,11 @@ class CrcTrendTool(BaseTool):
     def run(self, params, ctx, emit):
         Figure = _setup_matplotlib()
         if Figure is None:
-            ctx.log("未安装 matplotlib，无法生成图表；请 pip install matplotlib", level="ERROR")
-            emit("done", {"summary": {"total": 0}})
-            return
+            raise ConfigError("未安装 matplotlib，无法生成图表；请 pip install matplotlib")
 
         df = ch.scan_history(self._project_root(ctx))
         if df is None or df.empty:
-            ctx.log("未找到历史 CRC 对比结果，请先运行「接口CRC对比分析」", level="WARN")
-            emit("done", {"summary": {"total": 0}})
-            return
+            raise ConfigError("未找到历史 CRC 对比结果，请先运行「接口CRC对比分析」")
 
         all_dates = ch.list_dates(df)
         ctx.log("已加载历史 CRC 数据：%d 行，%d 天（%s ~ %s）"
@@ -375,15 +372,11 @@ class CrcTrendTool(BaseTool):
         # 锁定分析日期：排行图只统计这一天
         date, ok = ch.resolve_date(df, params.get("date"))
         if not ok:
-            ctx.log("分析日期「%s」无数据，可选：%s"
-                    % (params.get("date"), "、".join(all_dates)), level="ERROR")
-            emit("done", {"summary": {"total": 0}})
-            return
+            raise ConfigError("分析日期「%s」无数据，可选：%s"
+                               % (params.get("date"), "、".join(all_dates)))
         day = df[df[ch._COL_DATE] == date]
         if day.empty:
-            ctx.log("日期 %s 无数据" % date, level="WARN")
-            emit("done", {"summary": {"total": 0}})
-            return
+            raise ConfigError("日期 %s 无数据" % date)
 
         top_n = int(params.get("top_n", 20))
         limit = min(top_n, _PER_CHART_MAX)
@@ -504,6 +497,8 @@ class CrcTrendTool(BaseTool):
                     emitted += 1
 
         ctx.log("图表生成完成：%d 张" % emitted)
+        if emitted == 0:
+            raise ConfigError("未生成任何图表：请检查所选日期/设备/接口是否有足够数据")
         emit("done", {"summary": {"total": emitted, "charts": emitted}})
 
     @staticmethod
