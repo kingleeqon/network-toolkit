@@ -97,8 +97,14 @@ class BridgeRunner:
             if isinstance(cmd, dict) and cmd.get("cmd") == "cancel":
                 self.engine.cancel()
 
-    def run(self, timeout: float = 3600.0) -> int:
-        """我把整条消息流跑到结束，返回退出码，最后用一条控制消息把终态报出去。"""
+    def run(self, timeout: Optional[float] = None,
+            cancel_grace: float = 60.0) -> int:
+        """我把整条消息流跑到结束，返回退出码，最后用一条控制消息把终态报出去。
+
+        timeout 默认 None = 不限时：几百台设备低并发采集超过 1 小时很正常，
+        以前写死 3600 秒会把长任务误杀判失败。显式传 timeout 时，超时先
+        发 cancel 并等 cancel_grace 秒收尾落盘，而不是直接掐断。
+        """
         from core.exit_codes import CLI_OK, CLI_PARTIAL, CLI_FAILED
         from core.task_engine import RUNNING, CANCELLING, SUCCEEDED, PARTIAL
 
@@ -106,11 +112,24 @@ class BridgeRunner:
             t = threading.Thread(target=self._listen_cancel, name="bridge-stdin", daemon=True)
             t.start()
 
-        deadline = time.time() + timeout
-        while self.engine.state in (RUNNING, CANCELLING) and time.time() < deadline:
+        deadline = (time.time() + timeout) if timeout else None
+        grace_deadline = None
+        while self.engine.state in (RUNNING, CANCELLING):
             self.engine.poll(self._emit_line)
+            now = time.time()
+            if deadline is not None and grace_deadline is None and now >= deadline:
+                logger.warning("bridge 任务超时（%s 秒），下发取消并等待收尾", timeout)
+                self.engine.cancel()
+                grace_deadline = now + cancel_grace
+            if grace_deadline is not None and now >= grace_deadline:
+                logger.warning("取消后 %s 秒仍未收尾，放弃等待", cancel_grace)
+                break
             time.sleep(0.02)
-        self.engine.poll(self._emit_line)  # 收尾再排一次，别把最后几条消息落下
+        # 收尾排空到队列为空再发终态：poll 每轮上限 500 条，
+        # 以前只再排一轮，大结果集尾部消息会丢、界面行数与统计对不上
+        for _ in range(10000):
+            if self.engine.poll(self._emit_line) == 0:
+                break
 
         state = self.engine.state
         if state == SUCCEEDED:

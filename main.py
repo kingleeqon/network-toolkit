@@ -282,6 +282,21 @@ def _launch_gui():
     return 0
 
 
+def _task_timeout_from_env():
+    """可选任务超时（秒）：环境变量 NETWORK_TOOLKIT_TIMEOUT_SEC。
+
+    未设置/非法/<=0 一律返回 None（不限时），长任务不被硬超时误杀。
+    """
+    raw = os.environ.get("NETWORK_TOOLKIT_TIMEOUT_SEC", "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
 def run_cli(tool_id, params):
     """无界面运行指定工具，返回退出码。params 为 dict。"""
     from core.registry import Registry
@@ -299,11 +314,25 @@ def run_cli(tool_id, params):
     engine = TaskEngine(output_base=str(BASE_DIR / "output"), app_version=APP_VERSION,
                         operator="cli")
     engine.start(tool, params)
-    deadline = time.time() + 3600
-    while engine.state in ("RUNNING", "CANCELLING") and time.time() < deadline:
+    # 默认不限时（大批量采集超 1 小时正常，以前写死 3600 秒会误杀）；
+    # 需要上限时设环境变量 NETWORK_TOOLKIT_TIMEOUT_SEC，超时先取消等收尾
+    timeout = _task_timeout_from_env()
+    deadline = (time.time() + timeout) if timeout else None
+    grace_deadline = None
+    while engine.state in ("RUNNING", "CANCELLING"):
         engine.poll(lambda msg: _print_msg(msg))
+        now = time.time()
+        if deadline is not None and grace_deadline is None and now >= deadline:
+            print("任务超时（%s 秒），下发取消并等待收尾…" % timeout)
+            engine.cancel()
+            grace_deadline = now + 60
+        if grace_deadline is not None and now >= grace_deadline:
+            print("取消后 60 秒仍未收尾，放弃等待")
+            break
         time.sleep(0.05)
-    engine.poll(lambda msg: _print_msg(msg))
+    for _ in range(10000):  # 收尾排空，别丢最后的消息
+        if engine.poll(lambda msg: _print_msg(msg)) == 0:
+            break
 
     print("\n—— 运行结果 ——")
     print("工具：%s（%s）" % (tool.name, tool.id))
@@ -346,7 +375,7 @@ def run_bridge(tool_id, params):
                         app_version=APP_VERSION, operator="bridge")
     engine.start(tool, params)
     runner = BridgeRunner(engine, out=sys.stdout, cancel_fd=sys.stdin)
-    return runner.run()
+    return runner.run(timeout=_task_timeout_from_env())
 
 
 _MANAGE_ACTIONS = {
