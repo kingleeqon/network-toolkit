@@ -56,18 +56,9 @@ def _schedule_data() -> Dict[str, Any]:
 
 
 def _credential_data() -> Dict[str, Any]:
-    from infra.credential_store import get_credential, list_credentials
-    items = []
-    for name in list_credentials():
-        c = get_credential(name) or None
-        items.append({
-            "name": name,
-            "username": getattr(c, "username", "") if c else "",
-            "enable": getattr(c, "enable", "") if c else "",
-            "auth_type": getattr(c, "auth_type", "password") if c else "password",
-            "has_secret": bool(c and getattr(c, "secret", "")),
-        })
-    return {"items": items}
+    # 只回元信息：secret/enable 明文绝不进 bridge JSON（以前 enable 明文回传）
+    from infra.credential_store import list_credential_meta
+    return {"items": list_credential_meta()}
 
 
 def _parse_kv(text: str) -> Dict[str, str]:
@@ -272,14 +263,42 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
             return {"ok": True, "data": _credential_data()}
 
         if action == "credential_set":
-            from infra.credential_store import set_credential
+            from infra.credential_store import get_credential, set_credential
+            name = str(params.get("name", "")).strip()
+            if not name:
+                return {"ok": False, "error": "凭证名称不能为空"}
+            existing = get_credential(name)
+            secret = str(params.get("secret", "") or "")
+            enable = str(params.get("enable", "") or "")
+            clear_enable = str(params.get("clear_enable", "")).lower() in (
+                "1", "true", "yes", "on")
+            # 编辑已有凭证时 secret/enable 留空 = 保留原值（界面不回显明文，
+            # 用户只改用户名时不能把密码清掉）；要清 enable 必须显式 clear_enable
+            if existing is not None:
+                if not secret:
+                    secret = existing.secret
+                if clear_enable:
+                    enable = ""
+                elif not enable:
+                    enable = existing.enable
+            if not secret:
+                return {"ok": False, "error": "新凭证密码不能为空"}
+            username = params.get("username")
+            if username is None:
+                username = existing.username if existing else ""
+            auth_type = params.get("auth_type")
+            if auth_type is None:
+                auth_type = existing.auth_type if existing else "password"
+            remark = params.get("remark")
+            if remark is None:
+                remark = existing.remark if existing else ""
             set_credential(
-                str(params.get("name", "")),
-                str(params.get("username", "")),
-                str(params.get("secret", "")),
-                enable=str(params.get("enable", "")),
-                auth_type=str(params.get("auth_type", "password")),
-                remark=str(params.get("remark", "")),
+                name,
+                str(username),
+                secret,
+                enable=enable,
+                auth_type=str(auth_type),
+                remark=str(remark),
             )
             return {"ok": True, "data": {}}
 

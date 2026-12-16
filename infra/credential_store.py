@@ -137,6 +137,27 @@ def list_credentials():
     return [item.get("name", "") for item in _load_raw().get("items", [])]
 
 
+def list_credential_meta():
+    """凭证元信息列表（不解密）：名称/用户名/类型/备注 + 是否已设密码/enable。
+
+    界面列表与 bridge credential_list 用这个：secret/enable 明文永远
+    不离开凭证库，更不进 bridge JSON 或界面回显。
+    """
+    out = []
+    for item in _load_raw().get("items", []):
+        if not isinstance(item, dict):
+            continue
+        out.append({
+            "name": item.get("name", ""),
+            "username": item.get("username", ""),
+            "auth_type": item.get("auth_type", "password"),
+            "remark": item.get("remark", ""),
+            "has_secret": bool(item.get("secret_enc")),
+            "has_enable": bool(item.get("enable_enc")),
+        })
+    return out
+
+
 def get_credential(ref):
     """按引用名取解密后的凭证；不存在或解密失败返回 None。"""
     if not ref:
@@ -150,11 +171,19 @@ def get_credential(ref):
         if secret is None:
             return None
         return Credential(name=ref, username=item.get("username", ""),
-                          secret=secret, enable=enable or "", auth_type=item.get("auth_type", "password"))
+                          secret=secret, enable=enable or "",
+                          auth_type=item.get("auth_type", "password"),
+                          remark=item.get("remark", ""))
     return None
 
 
 def set_credential(name, username, secret, enable="", auth_type="password", remark=""):
+    if not name:
+        raise ValueError("凭证名称不能为空")
+    if not secret:
+        # 空 secret 加密后解密必失败（_decrypt 对空数据抛错），存进去等于
+        # 把凭证写坏；编辑时留空保留原值的逻辑在调用方处理，不到这里
+        raise ValueError("凭证密码不能为空")
     cipher, enc_secret = _encrypt(secret)
     cipher2, enc_enable = _encrypt(enable) if enable else (cipher, "")
     raw = _load_raw()

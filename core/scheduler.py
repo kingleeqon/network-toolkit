@@ -8,7 +8,8 @@
 - 一条配置一个工具：`scripts/schedules.json` 里每个 tool_id 一条
   （{"enabled":bool, "at":"HH:MM", "params":{...}, "last":{...}}）；
   复合任务（每日流水线 采集+备份+对比）用特殊 key `daily_pipeline`；
-- 执行走子进程：单工具用 `main.py --cli <tool_id> key=value`，
+- 执行走子进程：单工具用 `main.py --cli <tool_id> --params-stdin`
+  （参数走 stdin JSON，敏感参数不进进程命令行），
   流水线用 `scripts/daily_crc.py --config ...`。子进程崩了不影响界面，
   stdout 直接灌进「运行日志」；
 - 每 30 秒校一次时钟：改系统时间、休眠唤醒都不会漏跑；
@@ -195,23 +196,28 @@ class SchedulerManager(object):
         return key
 
     def build_cmd(self, key):
-        """返回 (cmd, cwd)；没有对应任务返回 (None, None)。"""
+        """返回 (cmd, cwd, stdin_text)；没有对应任务返回 (None, None, None)。
+
+        工具参数走 stdin 首行 JSON（--params-stdin），不拼进命令行：
+        参数快照里可能有 password 型敏感值，argv 同机其他进程可读。
+        """
         item = self.get(key)
         if key == PIPELINE_KEY:
             return ([sys.executable, "-u", str(SCRIPTS_DIR / "daily_crc.py"),
-                     "--config", str(DAILY_CONFIG)], str(BASE_DIR))
+                     "--config", str(DAILY_CONFIG)], str(BASE_DIR), None)
         try:
             tool = self._registry().get(key)
         except Exception:
             tool = None
         if tool is None:
-            return None, None
-        cmd = [sys.executable, "-u", str(BASE_DIR / "main.py"), "--cli", key]
-        for name, value in (item.get("params") or {}).items():
-            if value is None or value == "":
-                continue
-            cmd.append("%s=%s" % (name, value))
-        return cmd, str(BASE_DIR)
+            return None, None, None
+        cmd = [sys.executable, "-u", str(BASE_DIR / "main.py"),
+               "--cli", key, "--params-stdin"]
+        params = {name: value for name, value in (item.get("params") or {}).items()
+                  if value is not None and value != ""}
+        stdin_text = json.dumps({"cmd": "params", "params": params},
+                                ensure_ascii=False) + "\n"
+        return cmd, str(BASE_DIR), stdin_text
 
     # ---------- 时间与状态 ----------
     def next_run_at(self, key):
@@ -268,7 +274,7 @@ class SchedulerManager(object):
     # ---------- 执行 ----------
     def run_now(self, key):
         """立即执行一次。返回 (ok, message)。"""
-        cmd, cwd = self.build_cmd(key)
+        cmd, cwd, stdin_text = self.build_cmd(key)
         if not cmd:
             return False, "找不到工具「%s」" % key
         with self._lock:
@@ -288,12 +294,17 @@ class SchedulerManager(object):
             lines = []
             out_dir = ""
             try:
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 proc = subprocess.Popen(
                     cmd, cwd=cwd, env=env,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     encoding="utf-8", errors="replace", bufsize=1,
-                    creationflags=0x08000000)      # CREATE_NO_WINDOW
+                    creationflags=flags)
                 self._procs[key] = proc
+                if stdin_text:
+                    proc.stdin.write(stdin_text)
+                proc.stdin.close()
                 for line in proc.stdout:
                     s = line.rstrip()
                     lines.append(s)

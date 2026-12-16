@@ -447,6 +447,16 @@ def run_bridge_action(action, params):
     return CLI_FAILED
 
 
+def _normalize_param_value(value):
+    """字符串参数的布尔/整数自动转换（与历史 key=value 语义一致）。"""
+    if isinstance(value, str):
+        if value.lower() in ("true", "false"):
+            return value.lower() == "true"
+        if value.isdigit():
+            return int(value)
+    return value
+
+
 def _parse_cli_params(args):
     """把 --cli 后的 key=value 参数解析为 dict，并对常见类型做转换。"""
     params = {}
@@ -455,14 +465,32 @@ def _parse_cli_params(args):
             print("忽略无效参数（应为 key=value）：%s" % item)
             continue
         key, _, value = item.partition("=")
-        # 布尔 / 整数自动转换
-        if value.lower() in ("true", "false"):
-            params[key] = value.lower() == "true"
-        elif value.isdigit():
-            params[key] = int(value)
-        else:
-            params[key] = value
+        params[key] = _normalize_param_value(value)
     return params
+
+
+def _parse_params_line(line):
+    """解析 stdin 首行参数 JSON：{"cmd":"params","params":{...}} 或裸 dict。"""
+    data = json.loads(line)
+    if isinstance(data, dict) and isinstance(data.get("params"), dict):
+        data = data["params"]
+    if not isinstance(data, dict):
+        raise ValueError("stdin 参数必须是 JSON 对象")
+    return {str(k): _normalize_param_value(v) for k, v in data.items()}
+
+
+def _read_params_stdin(stream=None):
+    """从 stdin 读一行参数 JSON（--params-stdin）。
+
+    敏感参数（凭证 secret/enable、password 型工具参数）走 stdin 管道，
+    不进进程命令行（同机其他进程可读 argv）。bridge 模式读完首行后，
+    后续行仍是 cancel 指令，同一 stream 继续用。
+    """
+    stream = stream if stream is not None else sys.stdin
+    line = stream.readline()
+    if not line or not line.strip():
+        return {}
+    return _parse_params_line(line.strip())
 
 
 def main():
@@ -473,6 +501,8 @@ def main():
     parser.add_argument("--bridge", metavar="TOOL_ID", help="桥接模式：stdout 输出 JSON 消息流（供 Rust UI）")
     parser.add_argument("--list-tools-json", action="store_true", help="以 JSON 输出工具清单（供 Rust UI）")
     parser.add_argument("--bridge-action", metavar="ACTION", help="一次性桥接命令（供 Rust UI）：deep_scan")
+    parser.add_argument("--params-stdin", action="store_true",
+                        help="参数从 stdin 首行 JSON 读取（敏感参数不进命令行）")
     parser.add_argument("cli_args", nargs="*", help="--cli / --bridge / --bridge-action 参数，格式 key=value")
     args = parser.parse_args()
 
@@ -486,15 +516,19 @@ def main():
         return list_tools(as_json=True)
     if args.selftest:
         return selftest()
+    def _params():
+        if args.params_stdin:
+            merged = _read_params_stdin()
+            merged.update(_parse_cli_params(args.cli_args))
+            return merged
+        return _parse_cli_params(args.cli_args)
+
     if args.cli:
-        params = _parse_cli_params(args.cli_args)
-        return run_cli(args.cli, params)
+        return run_cli(args.cli, _params())
     if args.bridge:
-        params = _parse_cli_params(args.cli_args)
-        return run_bridge(args.bridge, params)
+        return run_bridge(args.bridge, _params())
     if args.bridge_action:
-        params = _parse_cli_params(args.cli_args)
-        return run_bridge_action(args.bridge_action, params)
+        return run_bridge_action(args.bridge_action, _params())
 
     return _launch_gui()
 

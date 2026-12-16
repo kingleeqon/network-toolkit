@@ -347,9 +347,11 @@ pub struct ScheduleData {
 pub struct CredItem {
     #[serde(default)] pub name: String,
     #[serde(default)] pub username: String,
-    #[serde(default)] pub enable: String,
+    // secret/enable 明文永不回传，只告诉界面「已设置」与否
     #[serde(default)] pub auth_type: String,
+    #[serde(default)] pub remark: String,
     #[serde(default)] pub has_secret: bool,
+    #[serde(default)] pub has_enable: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

@@ -13,7 +13,7 @@ import ttkbootstrap as ttk
 from ttkbootstrap.dialogs import Messagebox
 
 from infra.credential_store import (delete_credential, get_credential,
-                                    list_credentials, set_credential)
+                                    list_credential_meta, set_credential)
 
 AUTH_TYPES = ("password", "keyboard-interactive", "key")
 
@@ -80,15 +80,18 @@ class CredentialDialog(object):
         frow(0, "名称", self.var_name)
         frow(1, "用户名", self.var_user)
         frow(2, "密码", self.var_pass, secret=True)
-        frow(3, "enable（可选）", self.var_enable)
-        ttk.Label(form, text="认证方式").grid(row=4, column=0, sticky="w", pady=3)
+        frow(3, "enable（可选）", self.var_enable, secret=True)
+        ttk.Label(form, text="编辑已有凭证时密码/enable 不回显，留空表示保留原值",
+                  bootstyle="secondary").grid(row=4, column=0, columnspan=2,
+                                              sticky="w", pady=3)
+        ttk.Label(form, text="认证方式").grid(row=5, column=0, sticky="w", pady=3)
         self.cmb_auth = ttk.Combobox(form, textvariable=self.var_auth,
                                       values=list(AUTH_TYPES), state="readonly", width=18)
-        self.cmb_auth.grid(row=4, column=1, sticky="w", pady=3)
-        frow(5, "备注", self.var_remark)
+        self.cmb_auth.grid(row=5, column=1, sticky="w", pady=3)
+        frow(6, "备注", self.var_remark)
 
         btns = ttk.Frame(form)
-        btns.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        btns.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         ttk.Button(btns, text="保存", width=8, bootstyle="success",
                    command=self.save).pack(side="left")
         ttk.Button(btns, text="编辑选中", width=10, bootstyle="secondary-outline",
@@ -110,23 +113,17 @@ class CredentialDialog(object):
         except Exception:
             pass
         try:
-            names = list_credentials()
-            rows = []
-            for name in names:
-                # 凭证库 fail-closed：损坏条目会抛 CredentialError，
-                # 不静默显示成空凭证；整库错误在这里兜住并提示，不让窗口崩
-                cred = get_credential(name) or None
-                rows.append((name, cred))
+            # 列表只读元信息不解密，secret/enable 明文不进界面
+            metas = list_credential_meta()
         except Exception as exc:
             self.lbl_status.configure(text="读取凭证库失败：%s" % exc)
             return
-        for name, cred in rows:
-            self.tree.insert("", "end", iid=name,
-                             values=(name, cred.username if cred else "",
-                                     cred.auth_type if cred else "",
-                                     cred.remark if cred else ""))
+        for meta in metas:
+            self.tree.insert("", "end", iid=meta["name"],
+                             values=(meta["name"], meta["username"],
+                                     meta["auth_type"], meta["remark"]))
         self.lbl_status.configure(text="共 %d 条凭证。设备清单里的「凭证」列填这里的名称。"
-                                  % len(names))
+                                  % len(metas))
 
     # ---------- 表单 ----------
     def clear_form(self):
@@ -144,23 +141,28 @@ class CredentialDialog(object):
             Messagebox.show_info("请先在列表里选中一条凭证。", title="提示", parent=self.win)
             return
         name = sel[0]
+        meta = None
         try:
-            cred = get_credential(name)
+            for item in list_credential_meta():
+                if item["name"] == name:
+                    meta = item
+                    break
         except Exception as exc:
             Messagebox.show_error("读取凭证「%s」失败：%s" % (name, exc),
                                   title="读取失败", parent=self.win)
             return
-        if cred is None:
-            Messagebox.show_error("读取凭证「%s」失败（解密失败？）" % name,
+        if meta is None:
+            Messagebox.show_error("凭证「%s」不存在" % name,
                                   title="读取失败", parent=self.win)
             return
         self._edit_name = name
-        self.var_name.set(cred.name)
-        self.var_user.set(cred.username)
-        self.var_pass.set(cred.secret)
-        self.var_enable.set(cred.enable)
-        self.var_auth.set(cred.auth_type or "password")
-        self.var_remark.set(cred.remark)
+        self.var_name.set(meta["name"])
+        self.var_user.set(meta["username"])
+        # 密码/enable 不回显明文：留空保存 = 保留原值
+        self.var_pass.set("")
+        self.var_enable.set("")
+        self.var_auth.set(meta["auth_type"] or "password")
+        self.var_remark.set(meta["remark"])
 
     def save(self):
         name = self.var_name.get().strip()
@@ -171,12 +173,25 @@ class CredentialDialog(object):
         if not self.var_user.get().strip():
             Messagebox.show_warning("请填写用户名。", title="信息不全", parent=self.win)
             return
-        if not self.var_pass.get():
+        secret = self.var_pass.get()
+        enable = self.var_enable.get().strip()
+        if self._edit_name == name and (not secret or not enable):
+            # 编辑已有凭证且留空：取原值保留，不把密码清掉
+            try:
+                existing = get_credential(name)
+            except Exception as exc:
+                Messagebox.show_error("读取原凭证失败：%s" % exc,
+                                      title="保存失败", parent=self.win)
+                return
+            if existing is not None:
+                secret = secret or existing.secret
+                enable = enable or existing.enable
+        if not secret:
             Messagebox.show_warning("请填写密码。", title="信息不全", parent=self.win)
             return
         try:
-            set_credential(name, self.var_user.get().strip(), self.var_pass.get(),
-                           self.var_enable.get().strip(), self.var_auth.get(),
+            set_credential(name, self.var_user.get().strip(), secret,
+                           enable, self.var_auth.get(),
                            self.var_remark.get().strip())
         except Exception as exc:
             Messagebox.show_error("保存失败：%s\n\n（DPAPI 需要 pywin32；"

@@ -182,6 +182,8 @@ struct CredentialDialogState {
     edit_user: String,
     edit_secret: String,
     edit_enable: String,
+    edit_has_enable: bool,
+    clear_enable: bool,
     msg: String,
 }
 
@@ -736,15 +738,21 @@ impl MainApp {
             self.cred_dlg.msg = "名称不能为空".into();
             return;
         }
-        let params = vec![
+        // secret/enable 留空 = 保留原值（后端语义）；参数经 stdin 传，不进命令行
+        let mut params = vec![
             ("name".to_string(), name),
             ("username".to_string(), self.cred_dlg.edit_user.clone()),
             ("secret".to_string(), self.cred_dlg.edit_secret.clone()),
             ("enable".to_string(), self.cred_dlg.edit_enable.clone()),
         ];
+        if self.cred_dlg.clear_enable {
+            params.push(("clear_enable".to_string(), "true".to_string()));
+        }
         let msg = match call_action(&self.python, &self.app_dir, "credential_set", &params) {
             Ok(_) => {
                 self.cred_dlg.edit_secret.clear();
+                self.cred_dlg.edit_enable.clear();
+                self.cred_dlg.clear_enable = false;
                 self.load_credentials();
                 "已保存（密码不回显）".to_string()
             }
@@ -2445,7 +2453,10 @@ fn render_credential_window(
                     if let Some(c) = to_edit {
                         st.edit_name = c.name;
                         st.edit_user = c.username;
-                        st.edit_enable = c.enable;
+                        // enable 明文不回显：留空保存保留原值
+                        st.edit_enable.clear();
+                        st.edit_has_enable = c.has_enable;
+                        st.clear_enable = false;
                         st.edit_secret.clear();
                     }
                 });
@@ -2454,14 +2465,20 @@ fn render_credential_window(
             egui::Grid::new("cred_edit").num_columns(2).show(ui, |ui| {
                 ui.label("名称"); ui.text_edit_singleline(&mut st.edit_name); ui.end_row();
                 ui.label("用户名"); ui.text_edit_singleline(&mut st.edit_user); ui.end_row();
-                ui.label("密码"); ui.add(egui::TextEdit::singleline(&mut st.edit_secret).password(true)); ui.end_row();
-                ui.label("启用串"); ui.text_edit_singleline(&mut st.edit_enable); ui.end_row();
+                ui.label("密码"); ui.add(egui::TextEdit::singleline(&mut st.edit_secret).password(true)
+                    .hint_text("编辑已有凭证时留空保留原值")); ui.end_row();
+                ui.label("启用串"); ui.add(egui::TextEdit::singleline(&mut st.edit_enable).password(true)
+                    .hint_text(if st.edit_has_enable { "已设置，留空保留原值" } else { "可选" })); ui.end_row();
+                if st.edit_has_enable {
+                    ui.label(""); ui.checkbox(&mut st.clear_enable, "清除已保存的启用串"); ui.end_row();
+                }
             });
             ui.horizontal(|ui| {
                 if ui.button("保存").clicked() { *want_save = true; }
                 if ui.button("清空").clicked() {
                     st.edit_name.clear(); st.edit_user.clear();
                     st.edit_secret.clear(); st.edit_enable.clear();
+                    st.edit_has_enable = false; st.clear_enable = false;
                 }
                 if !st.msg.is_empty() { ui.label(&st.msg); }
             });

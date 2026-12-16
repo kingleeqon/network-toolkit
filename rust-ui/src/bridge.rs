@@ -150,8 +150,20 @@ pub fn call_action(
     result.ok_or_else(|| "未收到 action_result".to_string())
 }
 
-/// 一次性的桥接命令（比如 deep_scan）：`python main.py --bridge-action <action> k=v ...`
-/// 我返回一个 receiver，调用方在界面帧里非阻塞地抽，抽到 Exited 为止。
+/// 参数打包成 stdin 首行 JSON：敏感值（凭证 secret/enable 等）不进进程命令行。
+fn params_stdin_line(params: &[(String, String)]) -> String {
+    let mut map = serde_json::Map::new();
+    for (k, v) in params {
+        map.insert(k.clone(), serde_json::Value::String(v.clone()));
+    }
+    let mut root = serde_json::Map::new();
+    root.insert("cmd".to_string(), serde_json::Value::String("params".to_string()));
+    root.insert("params".to_string(), serde_json::Value::Object(map));
+    serde_json::Value::Object(root).to_string() + "\n"
+}
+
+/// 一次性的桥接命令（比如 deep_scan）：`python main.py --bridge-action <action> --params-stdin`
+/// 参数经 stdin 首行 JSON 传入。我返回一个 receiver，调用方在界面帧里非阻塞地抽。
 pub fn run_action(
     python_path: &str,
     app_dir: &str,
@@ -162,10 +174,8 @@ pub fn run_action(
     cmd.arg("-u")
         .arg(std::path::Path::new(app_dir).join("main.py"))
         .arg("--bridge-action")
-        .arg(action);
-    for (k, v) in params {
-        cmd.arg(format!("{}={}", k, v));
-    }
+        .arg(action)
+        .arg("--params-stdin");
     cmd.env("PYTHONIOENCODING", "utf-8");
     cmd.env("PYTHONUTF8", "1"); // 3.7+ 直接把文件系统/标准流都按 UTF-8，别再让 GBK 掺和
     let err_path = stderr_log_path(app_dir, action);
@@ -174,12 +184,17 @@ pub fn run_action(
         None => Stdio::null(),
     };
     cmd.current_dir(app_dir)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(err_stdio);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     let mut child = cmd.spawn().map_err(|e| format!("无法启动桥接命令: {}", e))?;
+    if let Some(mut fd) = child.stdin.take() {
+        let _ = fd.write_all(params_stdin_line(params).as_bytes());
+        let _ = fd.flush();
+        // fd 在此 drop 关闭 stdin，Python 读完首行即开始执行
+    }
     let stdout = child.stdout.take().ok_or("桥接命令无 stdout")?;
     let (tx, rx): (Sender<BridgeEvent>, Receiver<BridgeEvent>) = mpsc::channel();
     spawn_stdout_reader(child, stdout, tx, err_path);
@@ -193,7 +208,8 @@ pub struct BridgeSession {
 }
 
 impl BridgeSession {
-    /// 我把 `python <app_dir>/main.py --bridge <tool_id> k=v ...` 拉起来
+    /// 我把 `python <app_dir>/main.py --bridge <tool_id> --params-stdin` 拉起来
+    /// 参数经 stdin 首行 JSON 传入（敏感参数不进命令行），后续行发 cancel。
     /// python_path 是解释器路径（打包时换成便携版 python.exe）
     /// app_dir 就是 main.py 待的那个目录
     pub fn spawn(
@@ -206,10 +222,8 @@ impl BridgeSession {
         cmd.arg("-u") // 无缓冲 stdout，保证逐行即时到达
             .arg(std::path::Path::new(app_dir).join("main.py"))
             .arg("--bridge")
-            .arg(tool_id);
-        for (k, v) in params {
-            cmd.arg(format!("{}={}", k, v));
-        }
+            .arg(tool_id)
+            .arg("--params-stdin");
         cmd.env("PYTHONIOENCODING", "utf-8");
         cmd.env("PYTHONUTF8", "1");
         // stderr 落盘：Windows 上 import 失败、编码炸、ping 子进程起不来，全在这儿留证
@@ -228,7 +242,13 @@ impl BridgeSession {
         let mut child: Child = cmd.spawn().map_err(|e| {
             format!("无法启动 Python 进程({:?}): {}", python_path, e)
         })?;
-        let stdin = child.stdin.take();
+        let mut stdin = child.stdin.take();
+        if let Some(fd) = stdin.as_mut() {
+            // 首行参数 JSON，写完不关 stdin，后续 cancel 还要用
+            fd.write_all(params_stdin_line(params).as_bytes())
+                .map_err(|e| format!("写入 bridge 参数失败: {}", e))?;
+            fd.flush().map_err(|e| e.to_string())?;
+        }
         let stdout = child.stdout.take().ok_or("bridge 子进程无 stdout")?;
         let (tx, rx): (Sender<BridgeEvent>, Receiver<BridgeEvent>) = mpsc::channel();
         spawn_stdout_reader(child, stdout, tx, err_path);
@@ -257,6 +277,19 @@ impl BridgeSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn params_stdin_line_is_json_with_params() {
+        let params = vec![
+            ("name".to_string(), "default".to_string()),
+            ("secret".to_string(), "fake-secret".to_string()),
+        ];
+        let line = params_stdin_line(&params);
+        let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v["cmd"], "params");
+        assert_eq!(v["params"]["name"], "default");
+        assert_eq!(v["params"]["secret"], "fake-secret");
+    }
 
     #[test]
     fn cancel_command_is_valid_json() {
