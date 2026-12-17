@@ -4,7 +4,8 @@
 use crate::model::{parse_line, Manifest, RawMessage};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc::{self, Receiver, Sender}, Arc};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -89,6 +90,7 @@ fn spawn_stdout_reader(
     stdout: std::process::ChildStdout,
     tx: Sender<BridgeEvent>,
     stderr_path: Option<std::path::PathBuf>,
+    exited: Arc<AtomicBool>,
 ) {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -106,6 +108,8 @@ fn spawn_stdout_reader(
             }
         }
         let code = child.wait().map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
+        // 标记已退出：取消强杀/Drop 兜底靠它避免误杀被复用的 pid
+        exited.store(true, Ordering::SeqCst);
         // 退出先把 stderr 尾巴递上去，再报退出码：界面收到时异常栈已经在日志里了
         if let Some(p) = stderr_path.as_ref() {
             let tail = tail_of(p, 8192);
@@ -197,14 +201,40 @@ pub fn run_action(
     }
     let stdout = child.stdout.take().ok_or("桥接命令无 stdout")?;
     let (tx, rx): (Sender<BridgeEvent>, Receiver<BridgeEvent>) = mpsc::channel();
-    spawn_stdout_reader(child, stdout, tx, err_path);
+    spawn_stdout_reader(child, stdout, tx, err_path,
+                        Arc::new(AtomicBool::new(false)));
     Ok(rx)
+}
+
+/// 强杀子进程树（取消兜底）：Windows 用 taskkill /T 连子孙一起杀
+/// （工具可能再拉 ping 等子进程），非 Windows 用 kill -9。
+/// 只在进程未退出时调用（exited 标记把关），避免误杀复用的 pid。
+fn kill_process_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 /// 一个正在跑的 bridge 会话，我拿这个句柄管它。
 pub struct BridgeSession {
     stdin: Option<ChildStdin>,
     rx: Receiver<BridgeEvent>,
+    pid: u32,
+    exited: Arc<AtomicBool>,
 }
 
 impl BridgeSession {
@@ -249,10 +279,12 @@ impl BridgeSession {
                 .map_err(|e| format!("写入 bridge 参数失败: {}", e))?;
             fd.flush().map_err(|e| e.to_string())?;
         }
+        let pid = child.id();
         let stdout = child.stdout.take().ok_or("bridge 子进程无 stdout")?;
         let (tx, rx): (Sender<BridgeEvent>, Receiver<BridgeEvent>) = mpsc::channel();
-        spawn_stdout_reader(child, stdout, tx, err_path);
-        Ok(Self { stdin, rx })
+        let exited = Arc::new(AtomicBool::new(false));
+        spawn_stdout_reader(child, stdout, tx, err_path, exited.clone());
+        Ok(Self { stdin, rx, pid, exited })
     }
 
     /// 非阻塞地把当前已经到的事件捞出来。
@@ -262,14 +294,35 @@ impl BridgeSession {
         out
     }
 
-    /// 给子进程下发一条取消指令。
+    /// 给子进程下发取消指令，并起一个强杀兜底：
+    /// 5 秒后子进程还没退出（工具没检查 cancel_event、卡在连接等），
+    /// 直接杀进程树，不让用户只能杀整个程序（S16）。
     pub fn cancel(&mut self) -> Result<(), String> {
-        if let Some(fd) = self.stdin.as_mut() {
+        let sent = if let Some(fd) = self.stdin.as_mut() {
             fd.write_all(b"{\"cmd\":\"cancel\"}\n").map_err(|e| e.to_string())?;
             fd.flush().map_err(|e| e.to_string())?;
             Ok(())
         } else {
             Err("stdin 不可用".into())
+        };
+        let pid = self.pid;
+        let exited = self.exited.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            if !exited.load(Ordering::SeqCst) {
+                kill_process_tree(pid);
+            }
+        });
+        sent
+    }
+}
+
+impl Drop for BridgeSession {
+    /// 会话被丢弃时若子进程还在跑（关窗口/切工具），杀掉它，
+    /// 不留后台孤儿进程继续写文件/连设备。
+    fn drop(&mut self) {
+        if !self.exited.load(Ordering::SeqCst) {
+            kill_process_tree(self.pid);
         }
     }
 }

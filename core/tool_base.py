@@ -64,9 +64,10 @@ class BaseTool(ABC):
     # 选清单时的预览也应按这个口径，否则会误报"0 台 + 凭证提示"。
     device_list_no_credential = False
 
-    # 功能是否已完善可用。尚未完成的工具设 True：侧栏点击时只弹提示，
-    # 不切换工作区（见 MainWindow._on_nav_click），避免用户误以为能跑。
-    # 默认 False，已交付工具不用改。
+    # 功能是否已完善可用。尚未完全校准的工具设 True：双 UI 统一策略为
+    # 「提示风险 + 允许运行」（Python 见 MainWindow._on_nav_click，
+    # Rust 见 app.rs start_run），wip 只表示结果需人工核对，不拦截。
+    # 修完并有回归测试覆盖后摘帽（改回 False）。默认 False。
     wip = False
 
     # —— 框架在运行时注入，工具不要直接改 ——

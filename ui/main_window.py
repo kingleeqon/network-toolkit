@@ -2005,17 +2005,17 @@ class MainWindow(object):
             pass
 
     def _on_nav_click(self, tool_id):
-        """侧栏点击入口：未完善的工具只提示，不切换工作区。
+        """侧栏点击入口：wip 工具提示风险后仍可进入（与 Rust UI 策略统一）。
 
-        拦截放在这里而不是 on_select_tool 里：程序内部调用 on_select_tool
-        （恢复上次工具、测试脚本）不受影响，只有用户点侧栏才会弹窗。
+        第二批 F1：以前 Python UI 硬拦 wip、Rust UI 允许运行，同一工具
+        能不能用取决于开哪个界面。现统一为「提示 + 允许运行」：wip
+        标记只表示尚未完全校准，结果需人工核对，不再拦截。
         """
         tool = self.registry.get(tool_id) if tool_id else None
         if tool is not None and getattr(tool, "wip", False):
             Messagebox.show_info(
-                "「%s」功能还在开发中，敬请期待。" % tool.name,
-                title="功能开发中", parent=self.root)
-            return
+                "「%s」仍在完善中，可以运行，但结果请人工核对。" % tool.name,
+                title="功能完善中", parent=self.root)
         self.on_select_tool(tool_id)
 
     def on_select_tool(self, tool_id=None, _event=None):
