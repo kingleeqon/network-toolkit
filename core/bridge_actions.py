@@ -64,8 +64,9 @@ def _schedule_data() -> Dict[str, Any]:
 
 def _credential_data() -> Dict[str, Any]:
     # 只回元信息：secret/enable 明文绝不进 bridge JSON（以前 enable 明文回传）
-    from infra.credential_store import list_credential_meta
-    return {"items": list_credential_meta()}
+    from infra.credential_store import encryption_status, list_credential_meta
+    return {"items": list_credential_meta(),
+            "encryption": encryption_status()}
 
 
 def _parse_kv(text: str) -> Dict[str, str]:

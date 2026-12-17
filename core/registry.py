@@ -100,6 +100,10 @@ class Registry:
             for _, obj in inspect.getmembers(mod, inspect.isclass):
                 if not issubclass(obj, BaseTool) or obj is BaseTool:
                     continue
+                # 只注册本模块定义的类：import 进来的 BaseTool 子类
+                # 会在每个模块重复注册（F14）
+                if getattr(obj, "__module__", "") != mod.__name__:
+                    continue
                 if inspect.isabstract(obj):
                     continue
                 if getattr(obj, "id", "") == "":
@@ -112,16 +116,25 @@ class Registry:
 
                 tid = inst.id
                 if tid in seen_ids:
-                    new_id = "%s_%d" % (tid, seen_ids[tid])
+                    n = seen_ids[tid]
+                    new_id = "%s_%d" % (tid, n)
+                    while new_id in seen_ids:  # 生成的新 id 也不能再撞
+                        n += 1
+                        new_id = "%s_%d" % (tid, n)
                     logger.warning("工具 id 冲突：%s 已存在，重命名为 %s", tid, new_id)
                     self.load_errors.append((path.name, "id 冲突：%s -> %s" % (tid, new_id)))
                     inst.id = new_id
-                    seen_ids[tid] += 1
+                    seen_ids[tid] = n + 1
+                    seen_ids[new_id] = 1
                 else:
                     seen_ids[tid] = 1
                 self.tools.append(inst)
 
-        self.tools.sort(key=lambda t: (t.category, t.name))
+        # 与 Python UI 工具树一致的分类顺序（此前按分类名字符串排，
+        # Rust manifest 顺序与 Python UI 不一致）
+        order = {name: i for i, name in enumerate(CATEGORY_ORDER)}
+        self.tools.sort(key=lambda t: (order.get(t.category, 99),
+                                       t.category, t.name))
         return self
 
     def get(self, tool_id):

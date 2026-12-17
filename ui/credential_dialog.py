@@ -15,7 +15,9 @@ from ttkbootstrap.dialogs import Messagebox
 from infra.credential_store import (delete_credential, get_credential,
                                     list_credential_meta, set_credential)
 
-AUTH_TYPES = ("password", "keyboard-interactive", "key")
+# 仅密码认证已实现；key/keyboard-interactive 以前可选但连接层不走，
+# 存了等于假装支持（F10），实现前不开放
+AUTH_TYPES = ("password",)
 
 
 class CredentialDialog(object):
