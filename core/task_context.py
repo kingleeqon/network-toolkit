@@ -233,7 +233,10 @@ class TaskContext:
                 break
             if col == "状态":
                 row[i] = status_text(status)
-            elif col == "失败原因" and status not in (ItemStatus.OK, ItemStatus.PARTIAL_OK):
+            elif (col == "失败原因" and not str(row[i] or "").strip()
+                    and status not in (ItemStatus.OK, ItemStatus.PARTIAL_OK)):
+                # 工具已给出具体原因（如 DNS 解析失败：xxx）时保留，
+                # 以前一律覆盖成状态文案，用户看不到到底错在哪
                 row[i] = status_text(status)
         payload["row"] = row
         self.emit(MsgType.RESULT, payload)

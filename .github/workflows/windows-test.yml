@@ -1,0 +1,37 @@
+name: Windows 真机测试
+
+# 目标环境是 Windows + Python 3.8，Linux 跑通不算数：
+# 每次推 fix/* 分支都在真 Windows runner 上跑全量测试 + 功能冒烟。
+on:
+  push:
+    branches: ["fix/**"]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+      - name: 显示环境（代码页/编码）
+        shell: cmd
+        run: |
+          chcp
+          python --version
+          python -c "import sys; print('default', sys.getdefaultencoding()); print('stdout', sys.stdout.encoding); print('fs', sys.getfilesystemencoding())"
+      - name: 安装运行依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: 全量单元测试
+        run: python tests/run_ci.py
+      - name: 工具清单与自检
+        if: always()
+        run: |
+          python main.py --list-tools
+          python main.py --selftest
+      - name: Windows 功能冒烟（ping回环/CRC选目录/DPAPI）
+        if: always()
+        run: python tests/windows_smoke.py

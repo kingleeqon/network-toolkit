@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
-"""CRC 历史趋势库（扫描 output/crc_compare/*/result.xlsx 按天聚合）。
+"""CRC 历史趋势库（扫描历史 result.xlsx 按天聚合）。
 
-复用现有 output 目录：每次 crc_compare 生成的 result.xlsx 天然就是按天的历史快照。
+默认复用 output/crc_compare/*/result.xlsx；用户也可手动指定历史目录
+（根目录/单个日期目录/output 目录/项目根目录都识别，见 resolve_history）。
+每次 crc_compare 生成的 result.xlsx 天然就是按天的历史快照。
 本模块负责：
 - 扫描所有历史 result.xlsx，解析日期（优先用「日期」列，缺失时从目录名反推）
 - 聚合为按天的时间序列：每天每接口的 CRC 绝对值 + 差值
@@ -9,6 +11,7 @@
 
 Python 3.8 兼容。可选依赖 pandas（缺失时降级提示）。
 """
+import hashlib
 import json
 import logging
 import re
@@ -39,23 +42,67 @@ _COLUMNS = ["日期", "设备名称", "接口名称", "今日CRC值", "昨日CRC
 
 
 def _guess_date_from_dir(dir_name):
-    """从结果目录名（20261028-173522_xxx）反推日期。"""
-    m = re.search(r"(20\d{2})(\d{2})(\d{2})-", dir_name)
+    """从结果目录名反推日期：20261028-173522_x / 2026-10-28 / 2026_10_28。"""
+    name = str(dir_name or "")
+    m = re.search(r"(20\d{2})[-_](\d{2})[-_](\d{2})(?!\d)", name)
+    if not m:
+        m = re.search(r"(20\d{2})(\d{2})(\d{2})(?!\d)", name)
     if m:
         return "%s-%s-%s" % (m.group(1), m.group(2), m.group(3))
     return None
 
 
+_EXPECTED_STRUCTURE = (
+    "期望的目录结构（任选其一）：\n"
+    "1) 历史根目录：其下有多个日期子目录，每个子目录里有 result.xlsx"
+    "（如 D:\\历史\\20261217-083000_x\\result.xlsx）；\n"
+    "2) 单个日期目录：目录里直接有 result.xlsx；\n"
+    "3) output 目录或项目根目录：其下有 crc_compare\\<日期>\\result.xlsx。"
+    "留空则使用默认的 output\\crc_compare。")
+
+
+def _collect_result_files(base):
+    """收集 base 下的 result.xlsx：先看一层，找不到再有限深度递归兜底。
+
+    用户选的可能是拷贝出来的历史根目录（日期子目录/result.xlsx）、
+    单个日期目录（直接 result.xlsx），也可能多套了一层文件夹。
+    递归只兜底且限深度/数量，避免误选盘符根目录时全盘扫描。
+    """
+    base = Path(base)
+    direct = []
+    own = base / "result.xlsx"
+    if own.is_file():
+        direct.append(own)
+    direct.extend(sorted(base.glob("*/result.xlsx")))
+    if direct:
+        return direct
+    found = []
+    try:
+        for f in sorted(base.rglob("result.xlsx")):
+            try:
+                depth = len(f.relative_to(base).parts)
+            except ValueError:
+                continue
+            if depth <= 4:
+                found.append(f)
+            if len(found) >= 1000:
+                break
+    except OSError:
+        pass
+    return found
+
+
 def _pick_files(base):
-    """挑选需要解析的 result.xlsx。
+    """挑选需要解析的 result.xlsx（每天只解析最新一份快照）。
 
     同一天多次运行时每次都会落一份全量快照，最终按 (日期,设备,接口) 去重
     keep=last，只有最后一次快照会生效，所以每个日期只需解析最新的一份，
     避免重复解析几十个 1.6MB 的 xlsx（实测 20 个文件 45s，按日期去重后仅 1 个约 2s）。
+    目录名推不出日期的文件全部保留，靠表内「日期」列定日期。
     """
     by_date = {}
     others = []
-    for f in sorted(base.glob("*/result.xlsx")):
+    for f in _collect_result_files(base):
         d = _guess_date_from_dir(f.parent.name)
         if d:
             by_date[d] = f          # 排序靠后的覆盖靠前的 = 取当天最新
@@ -64,15 +111,72 @@ def _pick_files(base):
     return [by_date[d] for d in sorted(by_date)] + others
 
 
+def default_history_base(output_base):
+    return Path(output_base) / "output" / "crc_compare"
+
+
+def resolve_history(output_base, history_dir=""):
+    """把用户选的目录解析成 (实际历史根目录, 是否默认目录)。
+
+    宽容识别：项目根（output/crc_compare）、output 目录（crc_compare）、
+    历史根目录（日期子目录/result.xlsx）、单个日期目录（直接 result.xlsx）。
+    留空 = 默认 output/crc_compare。选了但识别不了抛 ValueError（中文说明）。
+    """
+    raw = str(history_dir or "").strip().strip('"').strip("'")
+    default_base = default_history_base(output_base)
+    if not raw:
+        return default_base, True
+    selected = Path(raw).expanduser()
+    if selected.is_file():
+        # 用户误选到 result.xlsx 文件本身：按其所在目录处理
+        selected = selected.parent
+    if not selected.is_dir():
+        raise ValueError("历史对比目录不存在或不是目录：%s\n%s"
+                         % (raw, _EXPECTED_STRUCTURE))
+    # 先认「项目根 / output」两种套娃形态，再认选中的目录本身
+    for cand in (selected / "output" / "crc_compare",
+                 selected / "crc_compare"):
+        if cand.is_dir() and _collect_result_files(cand):
+            return cand, _same_path(cand, default_base)
+    if _collect_result_files(selected):
+        return selected, _same_path(selected, default_base)
+    raise ValueError("在所选目录里没找到任何 result.xlsx：%s\n%s"
+                     % (raw, _EXPECTED_STRUCTURE))
+
+
+def _same_path(a, b):
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except OSError:
+        return str(a) == str(b)
+
+
+def cache_file_for(output_base, history_dir=""):
+    """历史缓存文件位置。
+
+    默认目录沿用 output/crc_compare/.history_cache.json；
+    自定义目录的缓存写回程序自己的 output 目录（按目录路径哈希区分），
+    绝不往用户选的目录写文件——那可能是只读共享盘/归档目录，
+    写不进去不该让分析崩掉，也不该污染用户的历史数据。
+    """
+    base, is_default = resolve_history(output_base, history_dir)
+    if is_default:
+        return base / _CACHE_NAME
+    digest = hashlib.sha1(
+        str(base.resolve()).encode("utf-8", "replace")).hexdigest()[:12]
+    return default_history_base(output_base) / (
+        ".history_cache_%s.json" % digest)
+
+
 def _fingerprint(files):
-    """文件指纹：路径+修改时间+大小，用于判断缓存是否仍有效。"""
+    """文件指纹：完整路径+修改时间+大小，用于判断缓存是否仍有效。"""
     out = []
     for f in files:
         try:
             st = f.stat()
-            out.append((f.parent.name, int(st.st_mtime), st.st_size))
+            out.append((str(f), int(st.st_mtime), st.st_size))
         except OSError:
-            out.append((f.parent.name, 0, 0))
+            out.append((str(f), 0, 0))
     return tuple(out)
 
 
@@ -100,44 +204,72 @@ def _read_cache(cache_file):
         return None
 
 
-def load_cached(output_base):
+def load_cached(output_base, history_dir=""):
     """只读取已有缓存，不触发解析（供 UI 渲染下拉选项用，避免阻塞界面）。
 
-    缓存不存在或版本不符时返回 None。
+    缓存不存在/版本不符/目录无效时返回 None。缓存与文件指纹对不上也
+    返回 None——宁可下拉暂时占位，也不能拿旧目录的数据冒充新目录。
     """
     try:
-        cache_file = Path(output_base) / "output" / "crc_compare" / _CACHE_NAME
-        cached = _read_cache(cache_file)
-        if cached is not None:
+        base, _is_default = resolve_history(output_base, history_dir)
+        files = _pick_files(base)
+        if not files:
+            return None
+        cached = _read_cache(cache_file_for(output_base, history_dir))
+        if (isinstance(cached, dict)
+                and cached.get("fingerprint")
+                == [list(x) for x in _fingerprint(files)]):
             return _df_from_cache(cached)
     except Exception:
         pass
     return None
 
 
-def scan_history(output_base, use_cache=True):
-    """扫描 output/crc_compare/*/result.xlsx，返回按日期排序的 DataFrame。
+def _normalize_date_value(value):
+    """日期列规范化为 YYYY-MM-DD。
 
+    Excel 里日期列可能是真日期单元格，pandas 读出来是 Timestamp，
+    astype(str) 会变成 "2026-12-17 00:00:00"，下拉和按日筛选全对不上。
+    """
+    text = str(value or "").strip()
+    m = re.search(r"(20\d{2})[-/](\d{1,2})[-/](\d{1,2})", text)
+    if m:
+        return "%s-%02d-%02d" % (m.group(1), int(m.group(2)), int(m.group(3)))
+    m = re.search(r"(20\d{2})(\d{2})(\d{2})(?!\d)", text)
+    if m:
+        return "%s-%s-%s" % (m.group(1), m.group(2), m.group(3))
+    return text
+
+
+def scan_history(output_base, use_cache=True, history_dir=""):
+    """扫描历史 result.xlsx，返回按日期排序的 DataFrame。
+
+    history_dir 留空 = 默认 output/crc_compare；非空时宽容识别
+    历史根/单日目录/output/项目根（见 resolve_history），识别不了
+    抛 ValueError 说明期望结构，不静默返回空。
     列：日期、设备名称、接口名称、今日CRC值、昨日CRC值、CRC差值、厂商
-    返回 None 表示无数据或 pandas 缺失（调用方处理）。
+    返回 None 表示默认目录无数据或 pandas 缺失（调用方处理）。
 
-    性能：同一天只解析最新一次的快照；解析结果按文件指纹缓存到
-    output/crc_compare/.history_cache.json，文件未变化时直接命中（秒开）。
+    性能：同一天只解析最新一份快照；解析结果按文件指纹缓存
+    （自定义目录的缓存写回程序 output，不写用户目录），未变化时秒开。
     """
     try:
         import pandas as pd
     except ImportError:
         return None
 
-    base = Path(output_base) / "output" / "crc_compare"
+    base, is_default = resolve_history(output_base, history_dir)
     if not base.is_dir():
         return None
 
     files = _pick_files(base)
     if not files:
+        if not is_default:
+            raise ValueError("所选目录里没有可用的 result.xlsx：%s\n%s"
+                             % (base, _EXPECTED_STRUCTURE))
         return None
     fingerprint = _fingerprint(files)
-    cache_file = base / _CACHE_NAME
+    cache_file = cache_file_for(output_base, history_dir)
 
     # 1) 命中缓存直接返回
     if use_cache:
@@ -150,38 +282,65 @@ def scan_history(output_base, use_cache=True):
 
     # 2) 未命中：解析（每天只读最新一份）
     frames = []
+    required = (_COL_DEVICE, _COL_IFACE, _COL_DIFF)
+    problems = []
     for result_file in files:
         try:
             df = pd.read_excel(str(result_file))
-        except Exception:
+        except Exception as exc:
+            problems.append("%s 读取失败（%s）" % (result_file, exc))
             continue
         if df.empty:
+            problems.append("%s 是空表" % result_file)
+            continue
+        # 表头可能带空格/BOM 残留，先规范化再认列
+        df.columns = [str(c).strip().lstrip("\ufeff") for c in df.columns]
+        missing = [c for c in required if c not in df.columns]
+        if missing:
+            problems.append("%s 缺少列：%s" % (result_file, "、".join(missing)))
             continue
         # 兼容旧格式：无「日期」列时从目录名反推
         if _COL_DATE not in df.columns:
             date_str = _guess_date_from_dir(result_file.parent.name)
             if not date_str:
+                problems.append("%s 无「日期」列且目录名推不出日期"
+                                % result_file)
                 continue
             df[_COL_DATE] = date_str
-        # 统一列序，丢弃多余列
-        keep = [_COL_DATE, _COL_DEVICE, _COL_IFACE, _COL_TODAY, _COL_YESTERDAY, _COL_DIFF, _COL_VENDOR]
-        df = df[[c for c in keep if c in df.columns]]
-        frames.append(df)
+        # 缺失的可选列补默认值，后续 groupby/筛选不再 KeyError
+        for col in _COLUMNS:
+            if col not in df.columns:
+                df[col] = "" if col == _COL_VENDOR else 0
+        frames.append(df[_COLUMNS])
 
     if not frames:
+        if problems:
+            raise ValueError(
+                "历史 result.xlsx 都无法使用：\n%s\n"
+                "请确认选的是「接口CRC对比分析」产出的 result.xlsx"
+                "（应含设备名称/接口名称/CRC差值等列）。"
+                % "\n".join(problems[:5]))
         return None
+    for p in problems:
+        logger.warning("CRC 历史文件跳过：%s", p)
 
     all_df = pd.concat(frames, ignore_index=True)
-    all_df[_COL_DATE] = all_df[_COL_DATE].astype(str)
+    all_df[_COL_DATE] = all_df[_COL_DATE].map(_normalize_date_value)
     # 名称列规范化：采集日志里存在 "设备名  "（尾部空格）这类脏数据，
-    # 不清理会导致按设备/接口精确查询时匹配不到
+    # 不清理会导致按设备/接口精确查询时匹配不到；NaN 先填空，
+    # 否则 astype(str) 会把空单元格变成字面量 "nan" 混进设备下拉
     for col in (_COL_DEVICE, _COL_IFACE, _COL_VENDOR):
-        if col in all_df.columns:
-            all_df[col] = all_df[col].astype(str).str.strip()
+        all_df[col] = (all_df[col].fillna("").astype(str).str.strip()
+                       .replace({"nan": "", "None": ""}))
+    all_df = all_df[(all_df[_COL_DEVICE] != "")
+                    & (all_df[_COL_IFACE] != "")
+                    & (all_df[_COL_DATE] != "")]
+    if all_df.empty:
+        raise ValueError("历史 result.xlsx 里没有有效的设备/接口记录，"
+                         "请确认选的是 CRC 对比结果目录。")
     # 数值列规整
     for col in (_COL_TODAY, _COL_YESTERDAY, _COL_DIFF):
-        if col in all_df.columns:
-            all_df[col] = pd.to_numeric(all_df[col], errors="coerce").fillna(0).astype("int64")
+        all_df[col] = pd.to_numeric(all_df[col], errors="coerce").fillna(0).astype("int64")
     all_df = all_df.drop_duplicates(subset=[_COL_DATE, _COL_DEVICE, _COL_IFACE], keep="last")
     all_df = all_df.sort_values([_COL_DATE, _COL_DEVICE, _COL_IFACE]).reset_index(drop=True)
 
@@ -189,6 +348,7 @@ def scan_history(output_base, use_cache=True):
     if use_cache:
         try:
             payload = {"version": _CACHE_VERSION,
+                       "base": str(base),
                        "fingerprint": [list(x) for x in fingerprint],
                        "records": all_df.reindex(columns=_COLUMNS)
                        .values.tolist()}

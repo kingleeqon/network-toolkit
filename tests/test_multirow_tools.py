@@ -56,6 +56,7 @@ class TestRunParallelMultiRow(unittest.TestCase):
             results = [p for t, p in messages if t == "result"]
             self.assertEqual(len(results), 1)
             self.assertEqual(results[0]["status"], ItemStatus.FAIL_PARSE.value)
+            ctx.close()  # Windows 上日志句柄不关，临时目录删不掉
 
     def test_column_mismatch_becomes_failure_row_not_dropped(self):
         with tempfile.TemporaryDirectory() as td:
@@ -68,6 +69,7 @@ class TestRunParallelMultiRow(unittest.TestCase):
             self.assertEqual(len(results), 1)
             self.assertEqual(results[0]["status"], ItemStatus.FAIL_PARSE.value)
             self.assertEqual(len(results[0]["row"]), 3)
+            ctx.close()
 
 
 class TestIfaceDescParse(unittest.TestCase):
@@ -113,9 +115,12 @@ class _ZteCtx(FakeCtx):
         # 用真框架的多行消费逻辑验证明细不丢、状态列不覆盖检查结果
         real = TaskContext("t", self.output_dir, self.emit, _Logger(),
                            cancel_event=self.cancel_event)
-        return real.run_parallel(items, worker,
-                                 result_columns=result_columns,
-                                 max_workers=1)
+        try:
+            return real.run_parallel(items, worker,
+                                     result_columns=result_columns,
+                                     max_workers=1)
+        finally:
+            real.close()
 
 
 class TestZteCheck(unittest.TestCase):

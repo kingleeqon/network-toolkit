@@ -227,6 +227,9 @@ struct MainApp {
     // 动态选项（U5）：我用 "工具id/参数key" 当键，存着 [(显示文字, 真实值)]
     dyn_options: HashMap<String, Vec<(String, String)>>,
     dyn_pending: HashSet<String>,
+    // 动态选项依赖的表单上下文（如 crc_trend 的 history_dir）：
+    // 目录一变，旧选项立即失效重拉，不能还显示默认目录的日期/设备
+    dyn_context: HashMap<String, String>,
     dyn_rxs: Vec<Receiver<(String, Vec<(String, String)>)>>,
     // 跑着的会话和出来的结果
     session: Option<BridgeSession>,
@@ -299,6 +302,7 @@ impl MainApp {
             forms: HashMap::new(),
             dyn_options: HashMap::new(),
             dyn_pending: HashSet::new(),
+            dyn_context: HashMap::new(),
             dyn_rxs: Vec::new(),
             session: None,
             result_cols: Vec::new(),
@@ -606,12 +610,19 @@ impl MainApp {
         let (tx, rx) = std::sync::mpsc::channel();
         let py = self.python.clone();
         let dir = self.app_dir.clone();
+        // 把当前表单值一并带上：crc_trend 的日期/设备下拉取决于
+        // 用户选的 history_dir，不带就只能拿到默认目录的数据
+        let mut params = vec![
+            ("tool_id".to_string(), tool_id.clone()),
+            ("key".to_string(), key.clone()),
+        ];
+        if let Some(form) = self.forms.get(&tool_id) {
+            for (k, v) in form {
+                params.push((k.clone(), v.as_param()));
+            }
+        }
         self.dyn_rxs.push(rx);
         std::thread::spawn(move || {
-            let params = vec![
-                ("tool_id".to_string(), tool_id),
-                ("key".to_string(), key),
-            ];
             let opts = match call_action(&py, &dir, "param_options", &params) {
                 Ok(v) => {
                     let mut out = Vec::new();
@@ -1218,8 +1229,13 @@ impl MainApp {
         let tabs = self.tool().map(|t| t.output_tabs.clone()).unwrap_or_default();
         let has_chart = !self.charts.is_empty();
         let has_result = !self.result_rows.is_empty();
+        // 工具把 result 排第一位（如批量 Ping）说明结果表是主产出：
+        // 跑完停在结果页，别被图表盖住让用户以为没返回结果
         let next = if tabs.iter().any(|t| t == "hostscan") {
             "hostscan"
+        } else if tabs.first().map(|t| t.as_str()) == Some("result")
+            && has_result && tabs.iter().any(|t| t == "result") {
+            "result"
         } else if has_chart && tabs.iter().any(|t| t == "chart") {
             "chart"
         } else if has_result && tabs.iter().any(|t| t == "result") {
@@ -1341,6 +1357,18 @@ impl eframe::App for MainApp {
             }
         }
         let form_tool_id = tool.as_ref().map(|t| t.id.clone());
+        // history_dir 变了 → 该工具的动态选项（日期/设备）失效，下一段自动重拉
+        if let Some(t) = &tool {
+            let cur_dir = form_local.iter()
+                .find(|(k, _, _, _)| k == "history_dir")
+                .map(|(_, _, v, _)| v.as_param()).unwrap_or_default();
+            let prev = self.dyn_context.get(&t.id).cloned().unwrap_or_default();
+            if prev != cur_dir {
+                self.dyn_context.insert(t.id.clone(), cur_dir);
+                let prefix = format!("{}/", t.id);
+                self.dyn_options.retain(|k, _| !k.starts_with(&prefix));
+            }
+        }
         // 动态选项（U5）：选到带 options_provider 的参数我就让后台去拉，只拉一次，⟳ 能重来
         if let Some(t) = &tool {
             for p in &t.params {
@@ -2099,12 +2127,18 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
     }
     let y_label = if c.y_label.is_empty() { "值".to_string() } else { c.y_label.clone() };
     let x_label = if c.x_label.is_empty() { "序号".to_string() } else { c.x_label.clone() };
+    // 10 色循环：5 色时多接口对比第 6 条就和第 1 条同色，分不清谁是谁
     let color_list = [
-        egui::Color32::from_rgb(240, 164, 92),  // 琥珀（主色）
-        egui::Color32::from_rgb(126, 168, 216), // 雾蓝
-        egui::Color32::from_rgb(95, 191, 139),  // 松绿
-        egui::Color32::from_rgb(201, 122, 162), // 藕紫
-        egui::Color32::from_rgb(232, 184, 77),  // 姜黄
+        egui::Color32::from_rgb(231, 76, 60),
+        egui::Color32::from_rgb(52, 152, 219),
+        egui::Color32::from_rgb(39, 174, 96),
+        egui::Color32::from_rgb(155, 89, 182),
+        egui::Color32::from_rgb(230, 126, 34),
+        egui::Color32::from_rgb(22, 160, 133),
+        egui::Color32::from_rgb(192, 57, 43),
+        egui::Color32::from_rgb(127, 140, 141),
+        egui::Color32::from_rgb(212, 172, 13),
+        egui::Color32::from_rgb(125, 60, 152),
     ];
     egui_plot::Plot::new(format!("plot_{}", c.key))
         .height(height)
@@ -2152,12 +2186,27 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
         return;
     }
     let max_abs = c.values.iter().map(|v| v.abs()).fold(0.0_f64, f64::max).max(1.0);
+    let min_pos = c.values.iter().map(|v| v.abs())
+        .filter(|v| *v > 0.0).fold(f64::MAX, f64::min);
+    // CRC 差值跨 3~4 个数量级：线性条长下除第一名外全是看不见的细线，
+    // 跟 Python 版一样走对数缩放（log_axis 标记或跨度 >100 倍时自动）
+    let use_log = c.log_axis || (min_pos.is_finite() && max_abs / min_pos > 100.0);
     let vl = if c.value_label.is_empty() { "值".to_string() } else { c.value_label.clone() };
-    ui.label(egui::RichText::new(format!("单位：{}", vl)).small().weak());
+    ui.label(egui::RichText::new(format!(
+        "单位：{}{}", vl, if use_log { "（对数坐标）" } else { "" }
+    )).small().weak());
+    let avail = ui.available_width();
+    let label_w = (avail * 0.30).clamp(110.0, 230.0);
+    let note_w = (avail * 0.22).clamp(0.0, 220.0);
+    let bar_w = (avail - label_w - note_w - 24.0).clamp(90.0, 560.0);
     for (i, label) in c.labels.iter().enumerate() {
         let val = c.values.get(i).copied().unwrap_or(0.0);
         let note = c.notes.get(i).cloned().unwrap_or_default();
-        let frac = (val.abs() / max_abs).min(1.0) as f32;
+        let frac = if use_log {
+            ((1.0 + val.abs()).log10() / (1.0 + max_abs).log10()).min(1.0) as f32
+        } else {
+            (val.abs() / max_abs).min(1.0) as f32
+        };
         // 值小于等于 0 我画绿（CRC 回落了），大于 0 画红（涨了）
         let color = if val <= 0.0 {
             crate::theme::OK
@@ -2165,31 +2214,72 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
             crate::theme::ERR
         };
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(label).small().monospace());
+            // 标签定宽截断 + 悬浮看全名：长接口名以前把条和备注挤出卡片
+            let shown = truncate_chars(label, 24);
+            ui.allocate_ui_with_layout(
+                egui::vec2(label_w, 18.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.label(egui::RichText::new(shown).small().monospace())
+                        .on_hover_text(label);
+                },
+            );
             let bar = egui::ProgressBar::new(frac)
                 .fill(color)
-                .desired_width(160.0)
-                .text(format!("{}", fmt_num(val)));
-            ui.add(bar);
-            if !note.is_empty() {
-                ui.label(egui::RichText::new(&note).small().weak());
+                .desired_width(bar_w)
+                .text(fmt_num_cn(val));
+            ui.add(bar).on_hover_text(format!("{}：{}", label, fmt_num(val)));
+            if !note.is_empty() && note_w > 40.0 {
+                ui.label(egui::RichText::new(truncate_chars(&note, 26)).small().weak())
+                    .on_hover_text(&note);
             }
         });
     }
     // 纵向图带累计第二条序列时，我也拿 egui_plot 补一条对比线
     if !c.secondary.is_empty() {
         ui.separator();
+        ui.label(egui::RichText::new(format!(
+            "{}走势", if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label }
+        )).small().weak());
         let pts: Vec<[f64; 2]> = c.secondary.iter().enumerate()
             .map(|(i, v)| [i as f64, *v]).collect();
         egui_plot::Plot::new(format!("plot_bar2_{}", c.key))
             .height(160.0)
+            .legend(egui_plot::Legend::default())
+            .x_axis_label("日期序号")
+            .y_axis_label(if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label })
             .show(ui, |plot_ui| {
                 plot_ui.line(
                     egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
-                        .name("累计")
-                        .color(crate::theme::INFO),
+                        .name(if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label })
+                        .color(crate::theme::INFO)
+                        .width(1.8),
                 );
             });
+    }
+}
+
+/// 按字符数截断（中文按一个字符算），超长加省略号。
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let head: String = s.chars().take(max.saturating_sub(1)).collect();
+        format!("{}…", head)
+    }
+}
+
+/// 万/亿简写：6576999 显示成 658万，条里塞得下也读得快。
+fn fmt_num_cn(v: f64) -> String {
+    let a = v.abs();
+    if a >= 100_000_000.0 {
+        format!("{:.1}亿", v / 100_000_000.0)
+    } else if a >= 1_000_000.0 {
+        format!("{:.0}万", v / 10_000.0)
+    } else if a >= 10_000.0 {
+        format!("{:.1}万", v / 10_000.0)
+    } else {
+        fmt_num(v)
     }
 }
 

@@ -523,8 +523,11 @@ def main():
 
     # 统一在入口配日志：GUI 路径原先没有文件 handler，双击启动时日志全丢；
     # --cli 子进程走 cli_mode，不再和主程序抢 logs/app.log（跨天轮转冲突）
-    if args.cli or args.bridge or args.list_tools_json or args.bridge_action:
-        _force_utf8_stdout()  # 子进程/管道模式：三条标准流一律 UTF-8，不吃 GBK 代码页
+    if (args.cli or args.bridge or args.list_tools_json or args.bridge_action
+            or args.list_tools or args.selftest):
+        # 所有无界面模式一律 UTF-8：--list-tools/--selftest 漏摁时，
+        # 非中文代码页（cp1252）控制台打印中文直接 UnicodeEncodeError 崩掉
+        _force_utf8_stdout()
     _setup_logging(cli_mode=bool(args.cli or args.bridge or args.list_tools_json or args.bridge_action))
 
     if args.list_tools:

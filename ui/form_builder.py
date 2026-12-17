@@ -145,6 +145,28 @@ class FormBuilder(object):
         """下面那行应该跨几列（与当前列数一致）。"""
         return max(1, getattr(self, "cols", 1))
 
+    def _call_provider(self, spec):
+        """调 options_provider：能收参的把当前表单值传过去。
+
+        crc_trend 的日期/设备下拉取决于用户选的「历史对比目录」，
+        不传表单值就只能永远显示默认目录的数据。
+        """
+        provider = getattr(spec, "options_provider", None)
+        if provider is None:
+            return []
+        values = {}
+        for k, var in self.vars.items():
+            try:
+                values[k] = var.get()
+            except Exception:
+                values[k] = ""
+        try:
+            import inspect
+            takes_arg = len(inspect.signature(provider).parameters) > 0
+        except (TypeError, ValueError):
+            takes_arg = False
+        return (provider(values) if takes_arg else provider()) or []
+
     def refresh_dynamic_options(self):
         """重新拉取 options_provider 并更新 Combobox，保持用户已选的「值」不变。
 
@@ -156,7 +178,7 @@ class FormBuilder(object):
             if provider is None:
                 continue
             try:
-                opts = provider() or []
+                opts = self._call_provider(spec)
             except Exception:
                 continue
             w = self.widgets.get(spec.key)
@@ -313,7 +335,7 @@ class FormBuilder(object):
             opts = spec.options or []
             if getattr(spec, "options_provider", None) is not None:
                 try:
-                    dyn = spec.options_provider()
+                    dyn = self._call_provider(spec)
                     if dyn:
                         opts = dyn
                 except Exception:
@@ -420,6 +442,8 @@ class FormBuilder(object):
             var.set(path)
             if spec.type == "device_list":
                 self.refresh_device_count(path)
+            # 目录变了，依赖它的动态下拉（如 CRC 日期/设备）立即按新目录刷新
+            self.refresh_dynamic_options()
 
     def refresh_device_count(self, path):
         """选择清单后立即校验并回显（FR-120 导入交互）。
