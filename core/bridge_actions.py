@@ -253,7 +253,32 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
             enabled = params.get("enabled")
             if enabled is not None:
                 enabled = str(enabled).lower() in ("1", "true", "yes", "on")
-            item = sm.set_schedule(key, at=at, enabled=enabled)
+            # F7：Rust 同步当前工具表单参数（params_json），与 Python UI
+            # 的 _sync_sched_params 对齐；归一化+校验后才落快照
+            sched_params = None
+            raw_json = params.get("params_json")
+            if raw_json:
+                try:
+                    parsed = json.loads(raw_json) if isinstance(
+                        raw_json, str) else raw_json
+                except Exception:
+                    return {"ok": False, "error": "params_json 不是合法 JSON"}
+                if not isinstance(parsed, dict):
+                    return {"ok": False, "error": "params_json 应为对象"}
+                from core.registry import Registry
+                reg = Registry(BASE_DIR / "tools")
+                reg.discover()
+                tool = reg.get(key)
+                if tool is not None:
+                    from core.params import normalize_params
+                    sched_params, errors = normalize_params(tool, parsed)
+                    if errors:
+                        return {"ok": False,
+                                "error": "参数有误：%s" % "；".join(errors)}
+                else:
+                    sched_params = parsed
+            item = sm.set_schedule(key, at=at, enabled=enabled,
+                                   params=sched_params)
             return {"ok": True, "data": item}
 
         if action == "schedule_remove":

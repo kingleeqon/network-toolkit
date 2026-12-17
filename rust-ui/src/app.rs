@@ -715,10 +715,29 @@ impl MainApp {
 
     fn schedule_op(&mut self, op: &str, key: String, at: String, enabled: bool) {
         let action = format!("schedule_{}", op);
-        let mut params = vec![("key".to_string(), key)];
+        let mut params = vec![("key".to_string(), key.clone())];
         if op == "set" {
             params.push(("at".to_string(), at));
             params.push(("enabled".to_string(), enabled.to_string()));
+            // F7：把该工具当前表单参数一并同步进定时快照（对齐 Python UI
+            // 的 _sync_sched_params）。以前只传 key/at/enabled，到点跑的
+            // 是旧参数甚至空参数。表单没打开过该工具则不传，保留旧快照。
+            if let Some(form) = self.forms.get(&key) {
+                let kinds: std::collections::HashMap<String, String> = self
+                    .manifest.as_ref()
+                    .and_then(|m| m.tools.iter().find(|t| t.id == key))
+                    .map(|t| t.params.iter()
+                        .map(|p| (p.key.clone(), p.kind.clone())).collect())
+                    .unwrap_or_default();
+                let mut map = serde_json::Map::new();
+                for (k, v) in form.iter() {
+                    let kind = kinds.get(k).map(|s| s.as_str()).unwrap_or("");
+                    map.insert(k.clone(), serde_json::Value::String(
+                        clean_param(kind, &v.as_param())));
+                }
+                params.push(("params_json".to_string(),
+                             serde_json::Value::Object(map).to_string()));
+            }
         }
         let msg = match call_action(&self.python, &self.app_dir, &action, &params) {
             Ok(_) => { self.load_schedule(); "操作成功".to_string() }
@@ -2403,6 +2422,12 @@ fn render_schedule_window(
                         ui.label(if e.enabled { "启用" } else { "停用" });
                         ui.label(&e.next_run);
                         ui.horizontal(|ui| {
+                            // 启用/停用走 set：顺带把当前表单参数同步进快照（F7）
+                            let toggle = if e.enabled { "停用" } else { "启用" };
+                            if ui.button(toggle).clicked() {
+                                *op_out = Some(("set".into(), e.key.clone(),
+                                                e.at.clone(), !e.enabled));
+                            }
                             if ui.button("立即运行").clicked() {
                                 *op_out = Some(("run_now".into(), e.key.clone(), String::new(), false));
                             }
