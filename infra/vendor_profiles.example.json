@@ -1,0 +1,158 @@
+{
+  "version": 2,
+  "e1000": {
+    "enter": [
+      "sys",
+      "user-interface vty 0 4",
+      "screen-length 0"
+    ],
+    "exit": [
+      "undo screen-length",
+      "return"
+    ]
+  },
+  "vendors": {
+    "huawei": {
+      "aliases": [
+        "hw",
+        "华为",
+        "huawei"
+      ],
+      "driver": "netmiko",
+      "netmiko_device_type": "huawei",
+      "paging": "---- More ----",
+      "paging_cmd": "screen-length 0 temporary",
+      "encoding": "utf-8",
+      "cmds": {
+        "config": "display current-configuration",
+        "version": "display version",
+        "interface": "display interface"
+      }
+    },
+    "h3c": {
+      "aliases": [
+        "华三",
+        "h3c",
+        "comware",
+        "hp_comware"
+      ],
+      "driver": "netmiko",
+      "netmiko_device_type": "hp_comware",
+      "paging": "---- More ----",
+      "encoding": "utf-8",
+      "cmds": {
+        "config": "display current-configuration",
+        "version": "display version",
+        "interface": "display interface"
+      }
+    },
+    "zte": {
+      "aliases": [
+        "中兴",
+        "zte",
+        "zxros",
+        "zte_zxros"
+      ],
+      "driver": "netmiko",
+      "netmiko_device_type": "zte_zxros",
+      "paging": "---- More ----",
+      "paging_cmd": "terminal length 0",
+      "encoding": "utf-8",
+      "cmds": {
+        "config": "show running-config",
+        "version": "show version",
+        "interface": "show interface"
+      }
+    },
+    "cisco": {
+      "aliases": [
+        "cisco",
+        "思科",
+        "ios",
+        "cisco_ios"
+      ],
+      "driver": "netmiko",
+      "netmiko_device_type": "cisco_ios",
+      "paging": "--More--",
+      "paging_cmd": "terminal length 0",
+      "encoding": "utf-8",
+      "cmds": {
+        "config": "show running-config",
+        "version": "show version",
+        "interface": "show interface"
+      }
+    },
+    "ruijie": {
+      "aliases": [
+        "锐捷",
+        "ruijie",
+        "ruijie_os"
+      ],
+      "driver": "netmiko",
+      "netmiko_device_type": "ruijie_os",
+      "paging": "--More--",
+      "paging_cmd": "terminal length 0",
+      "encoding": "utf-8",
+      "cmds": {
+        "config": "show running-config",
+        "version": "show version",
+        "interface": "show interface"
+      }
+    },
+    "fiberhome": {
+      "aliases": [
+        "烽火",
+        "fiberhome",
+        "fh"
+      ],
+      "driver": "paramiko",
+      "netmiko_device_type": "",
+      "paging": "",
+      "encoding": "utf-8",
+      "product": "switch",
+      "products": {
+        "switch": {
+          "cmds": {
+            "interface": "show interface verbose"
+          },
+          "paging_off": "terminal length 0",
+          "end_markers": {
+            "config": "!end"
+          }
+        },
+        "firewall": {
+          "name_marks": [
+            "DP",
+            "FW1000"
+          ],
+          "cmds": {
+            "interface": "show interface"
+          },
+          "paging_off": "terminal line 0"
+        }
+      },
+      "cmds": {
+        "config": "show running-config",
+        "version": "show version"
+      }
+    },
+    "dipu": {
+      "aliases": [
+        "迪普",
+        "dptech",
+        "dp"
+      ],
+      "driver": "paramiko",
+      "netmiko_device_type": "",
+      "paging": "",
+      "encoding": "utf-8",
+      "product": "firewall",
+      "cmds": {
+        "config": "show running-config",
+        "interface": "show interface",
+        "paging_off": "terminal line 0"
+      }
+    }
+  },
+  "note": "脱敏默认厂商配置：通用命令与别名，不含任何现场 IP/名单。本地有 vendor_profiles.json 时优先用本地版；需要现场定制时复制本文件为 vendor_profiles.json 再改。"
+}

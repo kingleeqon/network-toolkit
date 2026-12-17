@@ -50,11 +50,18 @@ ops-toolbox
 ## 其他涨 Star 小动作
 
 - **置顶仓库**：个人主页 Customize your pins，把本仓库置顶。
-- **发 Release**：打一个 `v0.1.0` Release，写三五行更新说明；有 Release 的仓库看起来「活着」，也方便用户下载。
+- **发 Release**：已配自动编译发版（`.github/workflows/release.yml`），打标签即自动在 Windows 真机编译 Rust 界面、打包 zip 并发布 Release，不用手动编译：
+
+  ```bash
+  git tag v0.1.0
+  git push origin v0.1.0
+  ```
+
+  也可以在 Actions 页面手动触发该 workflow，只编译打包上传 artifact 验证、不发 Release。
 - **License**：已选 MIT 并添加 LICENSE 文件，README 徽章已同步。
 
 
-## v0.1.0 Release 发布说明草稿（复制粘贴用）
+## v0.1.0 Release 发布说明（自动发版已带简短说明，想写详细版时发布后编辑 Release 粘贴下面内容）
 
 标题：`v0.1.0 · 网络运维工具箱首个公开版本`
 
