@@ -2160,13 +2160,24 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
         egui::Color32::from_rgb(212, 172, 13),
         egui::Color32::from_rgb(125, 60, 152),
     ];
-    egui_plot::Plot::new(format!("plot_{}", c.key))
+    // 全正数据把 y 轴下限钉到 0：自动定界会给出负刻度，
+    // 用户会以为数据里有负数；真有负差值（计数器重置）才显示负区
+    let all_nonneg = c.series.iter()
+        .flat_map(|s| s.points.iter())
+        .filter(|p| p.len() >= 2)
+        .all(|p| p[1] >= 0.0)
+        && c.secondary.iter().all(|v| *v >= 0.0);
+    let mut plot = egui_plot::Plot::new(format!("plot_{}", c.key))
         .height(height)
         .legend(egui_plot::Legend::default())
         .x_axis_label(x_label)
         .y_axis_label(y_label)
         .allow_zoom(true)
-        .allow_scroll(true)
+        .allow_scroll(true);
+    if all_nonneg {
+        plot = plot.include_y(0.0);
+    }
+    plot
         .show(ui, |plot_ui| {
             for (idx, s) in c.series.iter().enumerate() {
                 let pts: Vec<[f64; 2]> = s.points.iter()
@@ -2219,6 +2230,21 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
     let label_w = (avail * 0.30).clamp(110.0, 230.0);
     let note_w = (avail * 0.22).clamp(0.0, 220.0);
     let bar_w = (avail - label_w - note_w - 24.0).clamp(90.0, 560.0);
+    // 对数刻度位置：每个数量级一条网格线 + 刻度标签（1千/1万/10万…），
+    // 与 Python 版排行图同一口径；全正数据不出现负刻度
+    let decade_ticks: Vec<(f32, String)> = if use_log {
+        let mut v = Vec::new();
+        let mut k = 3;
+        while (10f64).powi(k) <= max_abs {
+            let tick = (10f64).powi(k);
+            let frac = ((1.0 + tick).log10() / (1.0 + max_abs).log10()) as f32;
+            v.push((frac, fmt_axis_cn(tick)));
+            k += 1;
+        }
+        v
+    } else {
+        Vec::new()
+    };
     for (i, label) in c.labels.iter().enumerate() {
         let val = c.values.get(i).copied().unwrap_or(0.0);
         let note = c.notes.get(i).cloned().unwrap_or_default();
@@ -2227,8 +2253,10 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
         } else {
             (val.abs() / max_abs).min(1.0) as f32
         };
-        // 值小于等于 0 我画绿（CRC 回落了），大于 0 画红（涨了）
-        let color = if val <= 0.0 {
+        // 正增长红、负差值橙（计数器重置，不是改善）、零绿
+        let color = if val < 0.0 {
+            crate::theme::WARN
+        } else if val == 0.0 {
             crate::theme::OK
         } else {
             crate::theme::ERR
@@ -2244,14 +2272,53 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
                         .on_hover_text(label);
                 },
             );
-            let bar = egui::ProgressBar::new(frac)
-                .fill(color)
-                .desired_width(bar_w)
-                .text(fmt_num_cn(val));
-            ui.add(bar).on_hover_text(format!("{}：{}", label, fmt_num(val)));
+            // 自定义画条：底槽 + 数量级网格线 + 填充 + 完整数值标注，
+            // ProgressBar 的文字会被条宽截断且没法画网格
+            let (rect, resp) = ui.allocate_exact_size(
+                egui::vec2(bar_w, 18.0), egui::Sense::hover());
+            let painter = ui.painter();
+            painter.rect_filled(rect, egui::Rounding::same(3.0),
+                ui.visuals().widgets.inactive.bg_fill);
+            for (tfrac, _) in &decade_ticks {
+                let x = rect.left() + rect.width() * tfrac;
+                painter.line_segment(
+                    [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                    egui::Stroke::new(1.0, ui.visuals().weak_text_color()));
+            }
+            let fill = egui::Rect::from_min_size(rect.min,
+                egui::vec2(rect.width() * frac, rect.height()));
+            painter.rect_filled(fill, egui::Rounding::same(3.0), color);
+            let val_text = if val < 0.0 {
+                format!("{}（重置）", fmt_num_cn(val))
+            } else {
+                fmt_num_cn(val)
+            };
+            painter.text(
+                egui::pos2(fill.right() + 4.0, rect.center().y),
+                egui::Align2::LEFT_CENTER, val_text,
+                egui::FontId::proportional(11.0),
+                ui.visuals().text_color());
+            resp.on_hover_text(format!("{}：{}", label, fmt_num(val)));
             if !note.is_empty() && note_w > 40.0 {
                 ui.label(egui::RichText::new(truncate_chars(&note, 26)).small().weak())
                     .on_hover_text(&note);
+            }
+        });
+    }
+    // 刻度行：与条区同宽对齐，标出每个数量级的位置
+    if !decade_ticks.is_empty() {
+        ui.horizontal(|ui| {
+            ui.add_space(label_w + 8.0);
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(bar_w, 14.0), egui::Sense::hover());
+            let painter = ui.painter();
+            for (tfrac, text) in &decade_ticks {
+                let x = rect.left() + rect.width() * tfrac;
+                painter.text(
+                    egui::pos2(x, rect.center().y),
+                    egui::Align2::CENTER_CENTER, text,
+                    egui::FontId::proportional(10.0),
+                    ui.visuals().weak_text_color());
             }
         });
     }
@@ -2301,6 +2368,21 @@ fn fmt_num_cn(v: f64) -> String {
     } else {
         fmt_num(v)
     }
+}
+
+/// 坐标轴刻度简写：整数量级写 1千/1万/10万/100万，与 Python 版一致。
+fn fmt_axis_cn(v: f64) -> String {
+    if v == 0.0 {
+        return "0".to_string();
+    }
+    let sign = if v < 0.0 { "-" } else { "" };
+    let a = v.abs();
+    for (unit, name) in [(100_000_000.0, "亿"), (10_000.0, "万"), (1_000.0, "千")] {
+        if a >= unit && a % unit == 0.0 {
+            return format!("{}{}{}", sign, fmt_num(a / unit), name);
+        }
+    }
+    format!("{}{}", sign, fmt_num_cn(a))
 }
 
 fn fmt_num(v: f64) -> String {
