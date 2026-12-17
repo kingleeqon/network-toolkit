@@ -100,7 +100,7 @@ class TestOfflineTools(unittest.TestCase):
                                     ctx, ctx.emit)
             rows = ctx.result_rows()
             self.assertEqual(len(rows), 1)
-            self.assertEqual(rows[0][3], "192.0.2.1/24")
+            self.assertEqual(rows[0][4], "192.0.2.1/24")  # 地址段列（第二批加了相对路径列）
             self.assertTrue((ctx.output_dir / "result.csv").is_file())
 
     def test_ip_extract_bad_mode_raises(self):
@@ -120,7 +120,7 @@ class TestOfflineTools(unittest.TestCase):
             ctx = FakeCtx(Path(td) / "out")
             IpExtractTool().run({"folder": str(folder), "mode": "接口地址"},
                                 ctx, ctx.emit)
-            self.assertEqual(ctx.result_rows()[0][3], "192.0.2.1/24")
+            self.assertEqual(ctx.result_rows()[0][4], "192.0.2.1/24")
 
     def test_session_extract_no_files_raises(self):
         with tempfile.TemporaryDirectory() as td:
@@ -139,7 +139,7 @@ class TestOfflineTools(unittest.TestCase):
             SessionExtractTool().run({"folder": str(folder), "mode": "主机信息"},
                                      ctx, ctx.emit)
             self.assertEqual(ctx.result_statuses(), ["PARTIAL_OK"])
-            self.assertEqual(ctx.result_rows()[0][1], "未找到")
+            self.assertEqual(ctx.result_rows()[0][2], "未找到")  # Username 列（加了相对路径列）
 
     def test_ip_calc_empty_file_raises(self):
         with tempfile.TemporaryDirectory() as td:
