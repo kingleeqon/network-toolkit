@@ -46,7 +46,15 @@
 | 会话管理 | 会话配置同步 | 会话字段批量同步 | 🚧 开发中 |
 | 示例 | 演示：批量模拟采集 | 不连设备跑通全链路的插件模板 | ✅ |
 
-## 🚀 30 秒上手
+## 📥 下载（推荐）
+
+到 [**Releases 页面**](https://github.com/kingleeqon/network-toolkit/releases) 下载 `network-toolkit-<版本>-windows.zip`（GitHub Actions 在 Windows 真机自动编译打包），解压后：
+
+1. 安装 Python 3.8.10（勾选 Add Python to PATH）
+2. 在解压目录执行 `pip install -r requirements.txt`
+3. 双击 `network-toolkit-ui.exe`，或 `python main.py`
+
+## 🚀 30 秒上手（源码）
 
 ```bash
 git clone https://github.com/kingleeqon/network-toolkit.git

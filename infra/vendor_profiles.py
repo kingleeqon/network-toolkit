@@ -24,14 +24,18 @@ DEFAULT_PROFILE = {
 
 _PROFILES = None
 _PROFILES_PATH = Path(__file__).parent / "vendor_profiles.json"
+# 本地定制版（含现场 IP 名单）不进仓库；缺失时回退脱敏默认配置，
+# 保证从 GitHub 下载/Release 解压后 7 家厂商仍可采集。
+_EXAMPLE_PATH = Path(__file__).parent / "vendor_profiles.example.json"
 
 
 def _load():
     global _PROFILES
     if _PROFILES is not None:
         return _PROFILES
+    path = _PROFILES_PATH if _PROFILES_PATH.exists() else _EXAMPLE_PATH
     try:
-        data = load_json_adaptive(_PROFILES_PATH)
+        data = load_json_adaptive(path)
         if not isinstance(data, dict) or not isinstance(data.get("vendors"), dict):
             raise ValueError("vendor_profiles.json 结构应为 {vendors: {...}}")
         _PROFILES = data
@@ -39,7 +43,7 @@ def _load():
         # 不再静默变 {}：整表失效时所有厂商变“不支持”且无从排查，
         # 至少日志里留一句明确原因（F14）
         logger.error("厂商配置加载失败（%s），全部厂商将按未收录处理：%s",
-                     _PROFILES_PATH, exc)
+                     path, exc)
         _PROFILES = {"vendors": {}, "_load_error": str(exc)}
     return _PROFILES
 
