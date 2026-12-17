@@ -181,12 +181,12 @@ def _project_root_static():
     return Path(__file__).resolve().parent.parent
 
 
-# 记忆化：df + 两个下拉的最终选项一起缓存。
-# 原先只缓存 df，_device_options() 每次切到本工具都要重跑一遍
-# pandas groupby/sort，几千行历史时是「每次切换都发生」的主线程 CPU 活。
+# 记忆化：按「所选历史目录」分别缓存 df + 两个下拉的最终选项。
+# 原先只缓存默认目录一份，用户换了目录下拉还是旧数据；且 _cache_key
+# 还盯着已废弃的 .history_cache.pkl，缓存更新后选项永远不刷新。
 _OPT_LOCK = threading.Lock()
-_OPT_MEMO = {"key": None, "df": None, "date_opts": None, "device_opts": None}
-_PRELOADING = False
+_OPT_MEMO = {}            # history_dir -> {key, df, date_opts, device_opts, error}
+_PRELOADING = set()       # 正在预热的 history_dir 集合
 _ON_READY = None          # 线程安全回调（UI 里只往队列投递事件，不碰 Tk）
 
 _EMPTY_DEVICE = {"label": "（留空：自动取差值最大的前N台）", "value": ""}
@@ -196,12 +196,20 @@ _PLACEHOLDER_DEVICE = [dict(_EMPTY_DEVICE),
                        {"label": "（历史数据加载中…）", "value": ""}]
 
 
-def _cache_key(root):
-    cache_file = root / "output" / "crc_compare" / ".history_cache.pkl"
+def _history_dir_of(arg=None):
+    """options_provider 入参兼容：无参 / 目录字符串 / 表单参数 dict。"""
+    if isinstance(arg, dict):
+        return str(arg.get("history_dir") or "").strip()
+    return str(arg or "").strip()
+
+
+def _cache_key(root, history_dir=""):
+    """缓存文件指纹：缓存一更新（新跑了一次对比）选项就重新预热。"""
     try:
+        cache_file = ch.cache_file_for(str(root), history_dir)
         st = cache_file.stat()
         return (str(cache_file), st.st_mtime, st.st_size)
-    except OSError:
+    except Exception:
         return None
 
 
@@ -231,34 +239,49 @@ def _build_device_opts(df):
     return opts
 
 
-def start_preload(callback=None):
-    """后台反序列化历史缓存并预算下拉选项。
+def start_preload(callback=None, history_dir=""):
+    """后台加载所选目录的历史并预算下拉选项。
 
-    主线程任何时候都不会同步读缓存：缓存未就绪就先显示占位选项，
-    预热完成后通过 callback 通知（callback 投递到主线程队列，不碰 Tk）。
+    主线程任何时候都不会同步读 xlsx：未就绪先显示占位，预热完成后
+    通过 callback 通知（callback 投递到主线程队列，不碰 Tk）。
+    先读缓存，缓存未命中就在后台真扫描一次——用户刚选的新目录
+    还没有缓存，只读缓存的话下拉永远是空的。
     """
-    global _PRELOADING, _ON_READY
+    history_dir = _history_dir_of(history_dir)
+    global _ON_READY
     with _OPT_LOCK:
         if callback is not None:
             _ON_READY = callback
-        if _PRELOADING:
+        if history_dir in _PRELOADING:
             return
-        _PRELOADING = True
+        _PRELOADING.add(history_dir)
 
     def worker():
-        global _PRELOADING
         root = _project_root_static()
-        key = _cache_key(root)
+        df = None
+        error = ""
         try:
-            df = ch.load_cached(str(root))
-        except Exception:
+            df = ch.load_cached(str(root), history_dir)
+            if df is None:
+                df = ch.scan_history(str(root), history_dir=history_dir)
+        except Exception as exc:
+            error = str(exc)
             df = None
         date_opts = _build_date_opts(df)
         device_opts = _build_device_opts(df)
+        if error:
+            # 目录无效要在下拉里看得见，而不是假装「加载中」或给旧数据
+            first = error.splitlines()[0][:60]
+            date_opts = [{"label": "最新（自动）", "value": ""},
+                         {"label": "（目录无效：%s）" % first, "value": ""}]
+            device_opts = [dict(_EMPTY_DEVICE),
+                           {"label": "（目录无效，请重新选择）", "value": ""}]
         with _OPT_LOCK:
-            _OPT_MEMO.update({"key": key, "df": df,
-                              "date_opts": date_opts, "device_opts": device_opts})
-            _PRELOADING = False
+            _OPT_MEMO[history_dir] = {
+                "key": _cache_key(root, history_dir), "df": df,
+                "date_opts": date_opts, "device_opts": device_opts,
+                "error": error}
+            _PRELOADING.discard(history_dir)
             cb = _ON_READY
         if cb:
             try:
@@ -270,52 +293,65 @@ def start_preload(callback=None):
                      name="crc-history-preload").start()
 
 
-def _options_ready():
-    """缓存指纹未变且选项已预热？未就绪则发起后台预热（不阻塞调用方）。"""
-    key = _cache_key(_project_root_static())
+def _options_ready(history_dir=""):
+    """该目录选项已预热且缓存未变？未就绪则发起后台预热（不阻塞调用方）。"""
+    history_dir = _history_dir_of(history_dir)
+    key = _cache_key(_project_root_static(), history_dir)
     with _OPT_LOCK:
-        # 不要求 key 非 None：缓存文件不存在时也要记住「已尝试过」，
-        # 否则每调用一次 provider 就会重复起一个预热线程
-        ready = (_OPT_MEMO["key"] == key
-                 and _OPT_MEMO["date_opts"] is not None)
+        memo = _OPT_MEMO.get(history_dir)
+        # 不要求 key 非 None：无缓存时也要记住「已尝试过」，
+        # 否则每调用一次 provider 就重复起预热线程
+        ready = bool(memo and memo.get("key") == key
+                     and memo.get("date_opts") is not None)
     if not ready:
-        start_preload()
+        start_preload(history_dir=history_dir)
     return ready
 
 
-def _cached_df():
+def _cached_df(history_dir=""):
     """已预热的历史 DataFrame；未就绪返回 None 并触发后台预热。"""
-    if not _options_ready():
+    history_dir = _history_dir_of(history_dir)
+    if not _options_ready(history_dir):
         return None
     with _OPT_LOCK:
-        return _OPT_MEMO["df"]
+        memo = _OPT_MEMO.get(history_dir) or {}
+        return memo.get("df")
 
 
-def _date_options():
-    """分析日期下拉：最新（自动）+ 历史各天（新→旧）。"""
-    if not _options_ready():
+def _date_options(arg=None):
+    """分析日期下拉：最新（自动）+ 所选目录历史各天（新→旧）。"""
+    history_dir = _history_dir_of(arg)
+    if not _options_ready(history_dir):
         return _PLACEHOLDER_DATE
     with _OPT_LOCK:
-        return _OPT_MEMO["date_opts"]
+        return _OPT_MEMO[history_dir]["date_opts"]
 
 
-def _device_options():
-    """设备下拉：最新一天差值最大的前 50 台（便于直接挑问题设备）。"""
-    if not _options_ready():
+def _device_options(arg=None):
+    """设备下拉：所选目录最新一天差值最大的前 50 台。"""
+    history_dir = _history_dir_of(arg)
+    if not _options_ready(history_dir):
         return _PLACEHOLDER_DEVICE
     with _OPT_LOCK:
-        return _OPT_MEMO["device_opts"]
+        return _OPT_MEMO[history_dir]["device_opts"]
 
 
 class CrcTrendTool(BaseTool):
     id = "crc_trend"
     name = "CRC趋势分析"
-    version = "1.4.1"
+    version = "1.5.0"
     category = "采集分析类"
     description = ("基于历史 CRC 对比结果，生成单日差值排行、厂商/设备排行、"
                    "多接口走势与持续恶化识别图（界面内实时显示）")
 
     params = [
+        ParamSpec(key="history_dir", label="历史对比目录", type="dir",
+                  required=False, default="", span=2,
+                  placeholder="留空使用默认 output/crc_compare",
+                  help="手动选择 CRC 对比历史所在目录：可选历史根目录"
+                       "（含多个日期子目录）、单个日期目录、output 目录"
+                       "或项目根目录；留空使用默认 output/crc_compare。"
+                       "选完后分析日期/设备下拉会按该目录刷新"),
         ParamSpec(key="date", label="分析日期", type="choice", default="",
                   options_provider=_date_options,
                   help="排行图统计的是「这一天」的 CRC 增量；默认取最新一天"),
@@ -356,16 +392,35 @@ class CrcTrendTool(BaseTool):
     # 本工具只出图，无需结果表标签页
     output_tabs = ["chart", "log", "summary"]
 
+    def validate_params(self, params):
+        history_dir = str(params.get("history_dir") or "").strip()
+        if history_dir:
+            try:
+                ch.resolve_history(str(_project_root_static()), history_dir)
+            except ValueError as exc:
+                return str(exc)
+        return ""
+
     def run(self, params, ctx, emit):
         Figure = _setup_matplotlib()
         if Figure is None:
             raise ConfigError("未安装 matplotlib，无法生成图表；请 pip install matplotlib")
 
-        df = ch.scan_history(self._project_root(ctx))
+        history_dir = str(params.get("history_dir") or "").strip()
+        root = self._project_root(ctx)
+        try:
+            base, _is_default = ch.resolve_history(str(root), history_dir)
+            df = ch.scan_history(str(root), history_dir=history_dir)
+        except ValueError as exc:
+            raise ConfigError(str(exc))
         if df is None or df.empty:
-            raise ConfigError("未找到历史 CRC 对比结果，请先运行「接口CRC对比分析」")
+            raise ConfigError(
+                "未找到历史 CRC 对比结果（目录：%s），"
+                "请先运行「接口CRC对比分析」，或在「历史对比目录」"
+                "手动选择已有历史所在目录" % base)
 
         all_dates = ch.list_dates(df)
+        ctx.log("历史目录：%s" % base)
         ctx.log("已加载历史 CRC 数据：%d 行，%d 天（%s ~ %s）"
                 % (len(df), len(all_dates), all_dates[0], all_dates[-1]))
 
@@ -561,6 +616,12 @@ class CrcTrendTool(BaseTool):
         if not rows:
             return None
         labels = [_short(r["iface"], 14) for r in rows]
+        # 不同设备常有同名接口（GE0/0/1 满天飞）：标签撞名时带上设备尾巴，
+        # 否则整列一模一样，用户分不清哪根柱子是哪台设备（悬浮才看得到太晚）
+        if len(set(labels)) < len(labels):
+            labels = ["%s·%s" % (_short(r.get("device", ""), 8), lab)
+                      if labels.count(lab) > 1 else lab
+                      for r, lab in zip(rows, labels)]
         values = [r["value"] for r in rows]
         use_log = bool(log_axis) and len(values) > 1 and any(v != 0 for v in values)
 
@@ -573,7 +634,8 @@ class CrcTrendTool(BaseTool):
         ax.barh(range(len(labels)), values, color=colors, height=0.72)
         ax.set_yticks(range(len(labels)))
         ax.set_yticklabels(labels, fontsize=7)
-        ax.set_xlabel(value_label, fontsize=8)
+        ax.set_xlabel(value_label + ("（对数坐标）" if use_log else ""),
+                      fontsize=8)
         ax.tick_params(axis="x", labelsize=6.5)
         ax.grid(axis="x", alpha=0.3)
         # x 轴：只放 3 个刻度 + 万/亿简写。卡片宽度只有 300 多像素，
@@ -614,11 +676,31 @@ class CrcTrendTool(BaseTool):
         for spine in ("top", "right"):
             ax.spines[spine].set_visible(False)
 
+        # 柱端数值标注：不用悬浮也能读数（万/亿简写，完整值在悬浮里）。
+        # 对数轴上标注位置按倍数偏移，线性轴按跨度比例偏移。
+        lo_x, hi_x = ax.get_xlim()
+        for i, v in enumerate(values):
+            if use_log and v > 0:
+                x = v * 1.18
+            elif v >= 0:
+                x = v + (hi_x - lo_x) * 0.015
+            else:
+                x = v - (hi_x - lo_x) * 0.015
+            ax.text(x, i, _cn_num(v), va="center",
+                    ha="left" if v >= 0 else "right",
+                    fontsize=6.5, color="#555555")
+        # 排名序号（rows 是下→上显示序，最后一行是第 1 名）
+        labels = ["%d. %s" % (len(rows) - i, lab)
+                  for i, lab in enumerate(labels)]
+        ax.set_yticklabels(labels, fontsize=7)
+
         items = []
-        for r in rows:
+        for r, lab in zip(rows, labels):
             sub = hover_sub(r) if hover_sub else r.get("device", "")[:28]
-            items.append({"title": r["iface"], "sub": sub, "value": r["value"]})
-        fig._ntk_hover = {"horizontal": True, "value_label": value_label, "items": items}
+            items.append({"title": r["iface"], "label": lab,
+                          "sub": sub, "value": r["value"]})
+        fig._ntk_hover = {"horizontal": True, "value_label": value_label,
+                          "log_axis": use_log, "items": items}
         return fig
 
     @staticmethod
@@ -640,25 +722,28 @@ class CrcTrendTool(BaseTool):
         # 竖一点的比例：卡片本身就是竖长形，横向铺满会被压成一条
         fig = Figure(figsize=(3.6, 3.0), layout="constrained")
         ax1 = fig.add_subplot(111)
-        ax1.bar(xs, diff, width=0.55, color="#e74c3c", alpha=0.85, label="差值")
-        ax1.set_ylabel("差值", color="#e74c3c", fontsize=8)
+        bar_colors = ["#e74c3c" if v > 0 else "#27ae60" for v in diff]
+        ax1.bar(xs, diff, width=0.55, color=bar_colors, alpha=0.85,
+                label="每日差值")
+        ax1.set_ylabel("每日差值（个）", color="#e74c3c", fontsize=8)
         ax1.tick_params(axis="y", labelcolor="#e74c3c", labelsize=7)
         ax1.tick_params(axis="x", labelsize=7)
         ax1.grid(alpha=0.3, axis="y")
 
         ax2 = ax1.twinx()
         ax2.plot(xs, today, marker="s", ms=3.5, lw=1.6,
-                 color="#3498db", label="累计")
-        ax2.set_ylabel("累计", color="#3498db", fontsize=8)
+                 color="#3498db", label="CRC累计")
+        ax2.set_ylabel("CRC累计（个）", color="#3498db", fontsize=8)
         ax2.tick_params(axis="y", labelcolor="#3498db", labelsize=7)
         # 折线压到柱子之上，避免被柱遮住
         ax2.set_zorder(ax1.get_zorder() + 1)
         ax2.patch.set_visible(False)
 
-        # 明细图左右各挂一个 y 轴标签，坐标区只剩 ~130px，只放得下 2 个日期
-        ticks = _tick_positions(len(dates), 2)
+        # 明细图左右各挂一个 y 轴标签，坐标区窄：日期最多 4 个、斜排防重叠
+        ticks = _tick_positions(len(dates), 4)
         ax1.set_xticks(ticks)
-        ax1.set_xticklabels([dates[i][-5:] for i in ticks], fontsize=7)
+        ax1.set_xticklabels([dates[i][-5:] for i in ticks], fontsize=7,
+                            rotation=30, ha="left")
         ax1.axhline(0, color="#888888", lw=0.6, ls="--", alpha=0.7)
         # 双轴都用万/亿简写，避免窄图刻度重叠；范围退化时撑开，防止 0 0 0 0 0
         from matplotlib.ticker import FuncFormatter, MaxNLocator
@@ -676,6 +761,14 @@ class CrcTrendTool(BaseTool):
                    handlelength=1.2, columnspacing=0.9, borderaxespad=0.1)
         ax1.spines["top"].set_visible(False)
 
+        # 末点标注最新差值/累计，一眼看到当前状态，不用悬浮逐点找
+        if xs:
+            ax1.annotate(_cn_num(diff[-1]), (xs[-1], diff[-1]),
+                         textcoords="offset points", xytext=(0, 4),
+                         ha="center", fontsize=7, color="#e74c3c")
+            ax2.annotate(_cn_num(today[-1]), (xs[-1], today[-1]),
+                         textcoords="offset points", xytext=(0, 4),
+                         ha="center", fontsize=7, color="#3498db")
         fig._ntk_hover = {
             "horizontal": False,
             "value_label": "CRC差值",
@@ -709,12 +802,28 @@ class CrcTrendTool(BaseTool):
         fig = Figure(figsize=(3.6, 3.0), layout="constrained")
         ax = fig.add_subplot(111)
         xs = list(range(len(dates)))
-        for ifc, tr in series:
+        # 颜色+标记形状双通道区分：颜色相近时靠形状也能分辨（色觉友好）
+        palette = ["#e74c3c", "#3498db", "#27ae60", "#9b59b6", "#e67e22",
+                   "#16a085", "#c0392b", "#2c3e50", "#d4ac0d", "#7d3c98"]
+        markers = ["o", "s", "^", "D", "v", "P", "X", "*", "h", "+"]
+        chart_series = []
+        for idx, (ifc, tr) in enumerate(series):
             m = dict(zip(tr[ch._COL_DATE].tolist(), tr[ch._COL_DIFF].tolist()))
             # 某天该接口缺数据时留空（NaN）：折线断开，比补 0 更诚实
             ys = [m.get(d, float("nan")) for d in dates]
-            ax.plot(xs, ys, marker="o", ms=3, lw=1.5, label=_short(ifc, 10))
-        ax.set_ylabel("差值", fontsize=8)
+            color = palette[idx % len(palette)]
+            ax.plot(xs, ys, marker=markers[idx % len(markers)], ms=3.5,
+                    lw=1.6, color=color, label=_short(ifc, 12))
+            # 线尾标注最新值：图例颜色对不上时也能直接认线
+            last = [(x, y) for x, y in zip(xs, ys) if y == y]
+            if last:
+                ax.annotate(_cn_num(last[-1][1]), last[-1],
+                            textcoords="offset points", xytext=(3, 3),
+                            fontsize=6.5, color=color)
+            chart_series.append({
+                "label": _short(ifc, 12),
+                "points": [[x, y] for x, y in zip(xs, ys) if y == y]})
+        ax.set_ylabel("每日差值（个）", fontsize=8)
         ax.grid(alpha=0.3, axis="y")
         ax.axhline(0, color="#888888", lw=0.6, ls="--", alpha=0.7)
         ticks = _tick_positions(len(dates), 3)
@@ -730,4 +839,11 @@ class CrcTrendTool(BaseTool):
                   framealpha=0.85, edgecolor="#dddddd", handlelength=1.2,
                   borderpad=0.3, labelspacing=0.35)
         ax.spines["top"].set_visible(False)
+        # 给 Rust UI 的结构化数据：以前没挂数据，对比图在 Rust 版直接消失
+        fig._ntk_chart = {
+            "kind": "line", "series": chart_series,
+            "x_label": "日期（%s ~ %s）" % (dates[0][-5:], dates[-1][-5:]),
+            "y_label": "每日差值（个）",
+            "x_labels": [d[-5:] for d in dates],
+        }
         return fig

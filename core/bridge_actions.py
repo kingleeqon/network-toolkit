@@ -418,7 +418,19 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
             if spec is None:
                 return {"ok": False, "error": "未找到参数：%s" % key}
             provider = getattr(spec, "options_provider", None)
-            raw = provider() if provider else (spec.options or [])
+            if provider:
+                # 表单当前值随请求传过来（如 crc_trend 的 history_dir），
+                # 日期/设备下拉才能跟随用户选的目录，而不是默认目录
+                form_values = {k: v for k, v in params.items()
+                               if k not in ("tool_id", "key")}
+                try:
+                    import inspect
+                    takes_arg = len(inspect.signature(provider).parameters) > 0
+                except (TypeError, ValueError):
+                    takes_arg = False
+                raw = provider(form_values) if takes_arg else provider()
+            else:
+                raw = spec.options or []
             opts = []
             for o in (raw or []):
                 if isinstance(o, dict):

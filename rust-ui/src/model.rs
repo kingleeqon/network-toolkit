@@ -267,6 +267,8 @@ pub struct ChartData {
     #[serde(default)] pub y_label: String,
     #[serde(default)] pub no_reply: Vec<String>,
     #[serde(default)] pub lines: Vec<String>,   // "notice" 型提示卡的文字行
+    #[serde(default)] pub log_axis: bool,       // 排行图对数坐标（条长按 log 缩放）
+    #[serde(default)] pub x_labels: Vec<String>, // 折线图 x 轴日期标签（按序号对应）
 }
 
 #[derive(Debug, Clone, Deserialize)]

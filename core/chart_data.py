@@ -19,15 +19,21 @@ def _hover_to_data(fig: Any, title: str) -> Optional[Dict[str, Any]]:
     if not items:
         return None
     horizontal = bool(hover.get("horizontal", False))
-    labels = [str(it.get("title", "")) for it in items]
+    labels = [str(it.get("label") or it.get("title", "")) for it in items]
     values = [_num(it.get("value")) for it in items]
     notes = [str(it.get("sub", "")) for it in items]
     # horizontal 为真就是横向排行条，为假是纵向的每日 diff 柱，累计值塞在 sub 里
     if horizontal:
+        # matplotlib 横向条形图是下→上排的，items 顺序是名次的逆序；
+        # Rust 从上往下渲染，直接逆序恢复名次（按值重排会让等值项乱序）
+        order = list(reversed(range(len(values))))
         return {
             "kind": "bar", "title": title, "horizontal": True,
             "value_label": str(hover.get("value_label", "")),
-            "labels": labels, "values": values, "notes": notes,
+            "log_axis": bool(hover.get("log_axis", False)),
+            "labels": [labels[i] for i in order],
+            "values": [values[i] for i in order],
+            "notes": [notes[i] for i in order],
         }
     # 纵向图里 sub 写着「累计 xxx」，我试着把它抠出来当第二条线
     today = [_parse_sub_number(n) for n in notes]
@@ -87,7 +93,10 @@ def _raw_to_data(raw: Any, title: str, key: str) -> Optional[Dict[str, Any]]:
     series_attr = getattr(raw, "series", None)
     if series_attr is not None:
         points = [[_num(p[0]), _num(p[1])] for p in series_attr if isinstance(p, (list, tuple)) and len(p) >= 2]
-        label = str(getattr(raw, "label", "") or getattr(raw, "ip", ""))
+        target = getattr(raw, "target", None)
+        label = str(getattr(raw, "label", "")
+                    or getattr(target, "label", "")
+                    or getattr(raw, "ip", ""))
         return {"kind": "line", "title": title,
                 "series": [{"label": label, "points": points}],
                 "x_label": "序号", "y_label": "RTT(ms)"}
@@ -110,8 +119,17 @@ def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 return data
         except Exception:
             pass
-    # crc_trend 的数据在 Figure 的 _ntk_hover 里，去那儿找
     fig = payload.get("figure")
+    if fig is not None:
+        # 多接口对比图直接挂了结构化数据（_ntk_chart），优先用它；
+        # 以前没挂，Rust 版这张图直接消失
+        direct = getattr(fig, "_ntk_chart", None)
+        if isinstance(direct, dict) and direct.get("series"):
+            data = dict(direct)
+            data.setdefault("title", title)
+            data["key"] = key
+            return data
+    # crc_trend 的数据在 Figure 的 _ntk_hover 里，去那儿找
     if fig is not None:
         try:
             data = _hover_to_data(fig, title)
