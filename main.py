@@ -314,6 +314,12 @@ def run_cli(tool_id, params):
         print("未找到工具：%s" % tool_id)
         print("可用工具请用 --list-tools 查看")
         return 1
+    from core.params import normalize_params
+    params, errors = normalize_params(tool, params)
+    if errors:
+        for err in errors:
+            print("参数有误：%s" % err)
+        return CLI_FAILED
 
     engine = TaskEngine(output_base=str(BASE_DIR / "output"), app_version=APP_VERSION,
                         operator="cli")
@@ -372,6 +378,13 @@ def run_bridge(tool_id, params):
         # 找不到工具我也用控制消息报出去，保证 Rust 那边还能解析
         err = {"type": "__control__", "payload": {
             "event": "error", "msg": "未找到工具：%s" % tool_id}}
+        print(json.dumps(err, ensure_ascii=True), flush=True)
+        return CLI_FAILED
+    from core.params import normalize_params
+    params, errors = normalize_params(tool, params)
+    if errors:
+        err = {"type": "__control__", "payload": {
+            "event": "error", "msg": "参数有误：%s" % "；".join(errors)}}
         print(json.dumps(err, ensure_ascii=True), flush=True)
         return CLI_FAILED
 
@@ -451,25 +464,19 @@ def run_bridge_action(action, params):
     return CLI_FAILED
 
 
-def _normalize_param_value(value):
-    """字符串参数的布尔/整数自动转换（与历史 key=value 语义一致）。"""
-    if isinstance(value, str):
-        if value.lower() in ("true", "false"):
-            return value.lower() == "true"
-        if value.isdigit():
-            return int(value)
-    return value
-
-
 def _parse_cli_params(args):
-    """把 --cli 后的 key=value 参数解析为 dict，并对常见类型做转换。"""
+    """把 --cli 后的 key=value 解析为原始字符串 dict。
+
+    不再猜类型（旧逻辑把文本 "123"/路径 "true" 悄悄改成 int/bool）：
+    类型转换统一由 core.params.normalize_params 按 ParamSpec 做。
+    """
     params = {}
     for item in args:
         if "=" not in item:
             print("忽略无效参数（应为 key=value）：%s" % item)
             continue
         key, _, value = item.partition("=")
-        params[key] = _normalize_param_value(value)
+        params[key] = value
     return params
 
 
@@ -480,7 +487,7 @@ def _parse_params_line(line):
         data = data["params"]
     if not isinstance(data, dict):
         raise ValueError("stdin 参数必须是 JSON 对象")
-    return {str(k): _normalize_param_value(v) for k, v in data.items()}
+    return {str(k): v for k, v in data.items()}  # 类型归一化在入口统一做
 
 
 def _read_params_stdin(stream=None):

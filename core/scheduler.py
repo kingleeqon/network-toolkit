@@ -214,8 +214,9 @@ class SchedulerManager(object):
             return None, None, None
         cmd = [sys.executable, "-u", str(BASE_DIR / "main.py"),
                "--cli", key, "--params-stdin"]
+        # 空字符串是“显式清空该参数”，不能丢（丢了会回填默认值跑错目录）
         params = {name: value for name, value in (item.get("params") or {}).items()
-                  if value is not None and value != ""}
+                  if value is not None}
         stdin_text = json.dumps({"cmd": "params", "params": params},
                                 ensure_ascii=False) + "\n"
         return cmd, str(BASE_DIR), stdin_text

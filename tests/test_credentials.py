@@ -122,8 +122,9 @@ class TestParamsStdin(unittest.TestCase):
             '{"cmd":"params","params":{"secret":"fake-secret","count":"8",'
             '"flag":"true","name":"sw1"}}')
         self.assertEqual(params["secret"], "fake-secret")
-        self.assertEqual(params["count"], 8)
-        self.assertIs(params["flag"], True)
+        # F8 后解析层不再猜类型，转换由 normalize_params 按 ParamSpec 做
+        self.assertEqual(params["count"], "8")
+        self.assertEqual(params["flag"], "true")
 
     def test_scheduler_cmd_has_no_params_in_argv(self):
         from core.scheduler import SchedulerManager
