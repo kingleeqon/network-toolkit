@@ -439,6 +439,7 @@ class CrcTrendTool(BaseTool):
         device = (params.get("device") or "").strip()
         iface_raw = (params.get("iface") or "").strip()
         emitted = 0
+        warnings = []   # 部分完成原因：进摘要并让状态判 PARTIAL，不静默降级
 
         ctx.log("排行统计口径：%s 单日增量（%d 条记录）" % (date, len(day)))
         if top_n > _PER_CHART_MAX:
@@ -456,13 +457,16 @@ class CrcTrendTool(BaseTool):
                     emitted += 1
             else:
                 ctx.log("当日无接口差值数据，跳过全局排行", level="WARN")
+                warnings.append("当日无接口差值数据，全局排行图未生成")
 
         # 2) 持续恶化接口
         if params.get("show_worsening", True):
             need = int(params.get("worsen_days", 3))
             if len(all_dates) < need:
-                ctx.log("历史仅 %d 天，不足 %d 天，无法判断持续恶化（需先累积数据）"
-                        % (len(all_dates), need), level="WARN")
+                msg = ("历史仅 %d 天，不足 %d 天，无法判断持续恶化"
+                       "（需先累积数据）" % (len(all_dates), need))
+                ctx.log(msg, level="WARN")
+                warnings.append(msg + "，持续恶化图未生成")
             else:
                 worse = ch.worsening_ifaces(df, min_days=need, top_n=limit)
                 if worse is None or worse.empty:
@@ -521,14 +525,18 @@ class CrcTrendTool(BaseTool):
                             % (len(ifaces), "、".join(ifaces)))
             if not device:
                 ctx.log("当日无任何设备数据，无法生成走势图", level="WARN")
+                warnings.append("当日无任何设备数据，走势图未生成")
             elif not ifaces:
                 ctx.log("设备「%s」当日没有接口数据，无法生成走势图" % device, level="WARN")
+                warnings.append("设备「%s」当日没有接口数据，走势图未生成" % device)
             elif len(all_dates) < 2:
                 # 只有 1 天：画不出走势。只给一张提示卡，不要按接口各出一张
                 # （5 个接口就是 5 张一模一样的"仅 1 天"，整页都是重复提示）
                 ctx.log("历史仅 %d 天（%s），走势图需要至少 2 天数据，"
                         "本次只输出一张提示卡" % (len(all_dates), all_dates[-1]),
                         level="WARN")
+                warnings.append("历史仅 %d 天，走势图需要至少 2 天，"
+                                "本次只有提示卡" % len(all_dates))
                 emit("chart", {"figure": _insufficient_figure(Figure, len(all_dates)),
                     "title": "CRC 走势：历史数据不足（仅 %d 天）" % len(all_dates)})
                 emitted += 1
@@ -546,6 +554,8 @@ class CrcTrendTool(BaseTool):
                     if fig is None:
                         ctx.log("接口「%s」在该设备下不足 2 天数据，已跳过" % iface,
                                 level="WARN")
+                        warnings.append("接口「%s」不足 2 天数据，走势图已跳过"
+                                        % iface)
                         continue
                     emit("chart", {"figure": fig,
                                    "title": "%s / %s 的 CRC 走势" % (device, iface)})
@@ -554,7 +564,21 @@ class CrcTrendTool(BaseTool):
         ctx.log("图表生成完成：%d 张" % emitted)
         if emitted == 0:
             raise ConfigError("未生成任何图表：请检查所选日期/设备/接口是否有足够数据")
-        emit("done", {"summary": {"total": emitted, "charts": emitted}})
+        # 统计口径写清：本工具不 emit 结果行，引擎 stats.total 恒为 0；
+        # 真实工作量是历史行数/天数/设备数/图表数，全在这里自报
+        try:
+            day_devices = int(day[ch._COL_DEVICE].nunique())
+        except Exception:
+            day_devices = 0
+        emit("done", {"summary": {
+                          "total": emitted,
+                          "charts": emitted,
+                          "history_rows": len(df),
+                          "history_days": len(all_dates),
+                          "analysis_date": date,
+                          "day_records": len(day),
+                          "day_devices": day_devices},
+                      "warnings": warnings})
 
     @staticmethod
     def _pick_devices(day, device, max_devices):

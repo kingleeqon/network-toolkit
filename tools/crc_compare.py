@@ -315,14 +315,30 @@ class CrcCompareTool(BaseTool):
 
         for r in shown:
             emit("result", {"row": r, "status": "OK"})
+        warnings = []
+        if skipped:
+            warnings.append("%d 台设备被跳过（缺昨日同名文件或提取失败），"
+                            "未纳入对比" % skipped)
         if len(changed_rows) > len(shown):
             ctx.log("CRC 变化的接口 %d 个，结果表仅展示前 %d 个（差值最大），完整清单见 Excel"
                     % (len(changed_rows), len(shown)), level="WARN")
+            warnings.append("CRC 变化接口 %d 个，结果表仅展示前 %d 个，"
+                            "完整清单见 Excel" % (len(changed_rows), len(shown)))
 
-        emit("done", {"summary": {"total": processed, "skipped": skipped,
-                                  "records": len(results),
-                                  "changed": len(changed_rows),
-                                  "date": date_str}})
+        # 统计口径写清：total 是处理设备数（兼容旧字段），不是结果行数；
+        # 结果行只是「有变化接口」子集，661 台设备可能只有 175 行
+        emit("done", {"summary": {
+                          "total": processed,
+                          "devices_total": total_files,
+                          "devices_processed": processed,
+                          "devices_skipped": skipped,
+                          "skipped": skipped,
+                          "records": len(results),
+                          "changed_interfaces": len(changed_rows),
+                          "changed": len(changed_rows),
+                          "shown_rows": len(shown),
+                          "date": date_str},
+                      "warnings": warnings})
 
     @staticmethod
     def _read_crc(path, ctx):
