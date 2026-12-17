@@ -192,12 +192,19 @@ class TaskEngine:
                                     safe_filename(title, fallback="图表"))
             path = charts_dir / name
             orig = fig.get_size_inches()
+            # 卡片图标题在界面卡片头上，Figure 本身没画标题；
+            # 导出 PNG 时补上，否则图片脱离文件名就不知道是什么图
+            sup = None
             try:
+                if not fig._suptitle:
+                    sup = fig.suptitle(title, fontsize=13)
                 fig.set_size_inches(orig[0] * 2, orig[1] * 2)
                 fig.savefig(str(path), dpi=150, bbox_inches="tight",
                             facecolor="white")
             finally:
                 fig.set_size_inches(orig[0], orig[1])
+                if sup is not None:
+                    sup.remove()
             rel = "charts/" + name
             self.chart_files.append(rel)
             return rel
