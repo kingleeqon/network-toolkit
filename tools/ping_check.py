@@ -29,7 +29,7 @@ def _choice(value, label):
 class PingCheckTool(BaseTool):
     id = "ping_check"
     name = "批量 Ping 检测"
-    version = "1.0.0"
+    version = "1.1.0"
     category = "检测类"
     description = "批量验证网络层可达性与链路质量（丢包/延迟/抖动），支持网段展开与 IPv6"
 
@@ -58,9 +58,10 @@ class PingCheckTool(BaseTool):
         ParamSpec(key="engine", label="Ping 引擎", type="choice", default="系统ping",
                   options=[_choice("系统ping", "系统ping"), _choice("pythonping", "pythonping")],
                   help="系统 ping 不支持精确发包间隔；pythonping 更精确但可能需管理员权限。首选不可用时自动降级"),
-        ParamSpec(key="run_mode", label="运行模式", type="choice", default="持续ping",
-                  options=[_choice("持续ping", "持续ping"), _choice("指定包数", "指定包数")],
-                  help="持续 ping：按 duration_sec 发包直到时长到；指定包数：每目标固定包数"),
+        ParamSpec(key="run_mode", label="运行模式", type="choice", default="指定包数",
+                  options=[_choice("指定包数", "指定包数"), _choice("持续ping", "持续ping")],
+                  help="指定包数：每目标固定包数，几秒出结果；持续 ping：按持续时长发包，"
+                       "结果行在时长结束后才出（期间看图表与日志进度）"),
         ParamSpec(key="packet_size", label="发送包大小(字节)", type="int", default=64, min=32, max=1024),
         ParamSpec(key="ttl", label="TTL", type="int", default=255, min=1, max=255),
         ParamSpec(key="timeout_ms", label="超时(ms)", type="int", default=500, min=100, max=2000),
@@ -120,7 +121,8 @@ class PingCheckTool(BaseTool):
     def _result_row(res):
         t = res.target
         return [
-            t.raw or t.ip, t.ip, "IPv%d" % t.version, t.device_name, res.engine,
+            t.raw or t.ip, t.ip or "-", ("IPv%d" % t.version) if t.version else "-",
+            t.device_name, res.engine,
             res.sent, res.received, res.loss_pct, res.jitter,
             res.rtt_min if res.rtt_min is not None else "-",
             res.rtt_avg if res.rtt_avg is not None else "-",
@@ -205,7 +207,9 @@ class PingCheckTool(BaseTool):
         results_by_target = {}      # key=target.ip -> (label, PingResult)
         data_lock = threading.Lock()
         dirty = threading.Event()   # 有新包/有新结果 → 唤醒图表线程
-        order = dict((t.ip, i) for i, t in enumerate(targets))   # 图中线条顺序跟目标顺序一致
+        order = dict((t.key, i) for i, t in enumerate(targets))  # 图中线条顺序跟目标顺序一致
+        packet_counts = {}          # key -> [已发, 已收]（持续模式进度日志用）
+        progress_state = {"last_log": time.time(), "started": time.time()}
         chart_stop = threading.Event()
         refresh_ms = max(100, int(params.get("chart_refresh_ms", 500) or 500))
         chart_key = "ping_latency"
@@ -228,10 +232,27 @@ class PingCheckTool(BaseTool):
 
         def on_packet(target, seq, rtt):
             with data_lock:
-                label, pts = series_by_target.get(target.ip, (target.label, []))
-                pts.append((seq, rtt))
-                series_by_target[target.ip] = (label, pts)
+                counts = packet_counts.setdefault(target.key, [0, 0])
+                counts[0] += 1
+                if rtt is not None:
+                    counts[1] += 1
+                    label, pts = series_by_target.get(
+                        target.key, (target.label, []))
+                    pts.append((seq, rtt))
+                    series_by_target[target.key] = (label, pts)
+                total_sent = sum(c[0] for c in packet_counts.values())
+                total_recv = sum(c[1] for c in packet_counts.values())
             dirty.set()
+            # 持续模式结果行要等时长结束才出：每 10 秒报一次发/收进度，
+            # 用户能确认任务在跑、包在回，而不是对着空结果表猜
+            now = time.time()
+            if (run_mode == "持续ping"
+                    and now - progress_state["last_log"] >= 10):
+                progress_state["last_log"] = now
+                ctx.log("Ping 进行中：已运行 %d 秒，累计发包 %d、收包 %d"
+                        "（结果行在持续时长结束后生成）"
+                        % (int(now - progress_state["started"]),
+                           total_sent, total_recv))
 
         def latency_data():
             """延迟走势的数据：[{label, [(seq, rtt), ...]}, ...] + 无回包目标。
@@ -242,10 +263,11 @@ class PingCheckTool(BaseTool):
             就用图例条目 + 底部一条红线标出来。
             """
             with data_lock:
-                items = [(order.get(ip, len(order)), label, list(pts))
-                         for ip, (label, pts) in series_by_target.items() if pts]
-                replied = set(ip for ip, (_, pts) in series_by_target.items() if pts)
-            no_reply_all = [t.label for t in targets if t.ip not in replied]
+                items = [(order.get(k, len(order)), label, list(pts))
+                         for k, (label, pts) in series_by_target.items() if pts]
+                replied = set(k for k, (_, pts) in series_by_target.items() if pts)
+            no_reply_all = [t.label for t in targets
+                            if t.key not in replied and not t.resolve_error]
             if not items:
                 if not no_reply_all:
                     return None, ""
@@ -361,6 +383,15 @@ class PingCheckTool(BaseTool):
         def worker(target):
             if ctx.cancel_event.is_set():
                 raise RuntimeError("已取消")
+            if target.resolve_error or not target.ip:
+                res = PingResult(
+                    target=target, engine=runner.name, sent=0,
+                    verdict="解析失败",
+                    fail_reason=target.resolve_error or "目标解析失败")
+                with data_lock:
+                    results_by_target[target.key] = (target.label, res)
+                dirty.set()
+                return self._result_row(res), self._verdict_status(res.verdict)
             try:
                 res = runner.probe(
                     target, params, ctx.cancel_event,
@@ -372,7 +403,7 @@ class PingCheckTool(BaseTool):
                 res = PingResult(target=target, engine=runner.name, sent=1,
                                  verdict="执行异常", fail_reason=str(exc)[:200])
             with data_lock:
-                results_by_target[target.ip] = (target.label, res)
+                results_by_target[target.key] = (target.label, res)
             dirty.set()             # 目标跑完 → 丢包率/详情图的数据也变了
             return self._result_row(res), self._verdict_status(res.verdict)
 

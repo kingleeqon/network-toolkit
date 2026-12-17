@@ -1229,8 +1229,13 @@ impl MainApp {
         let tabs = self.tool().map(|t| t.output_tabs.clone()).unwrap_or_default();
         let has_chart = !self.charts.is_empty();
         let has_result = !self.result_rows.is_empty();
+        // 工具把 result 排第一位（如批量 Ping）说明结果表是主产出：
+        // 跑完停在结果页，别被图表盖住让用户以为没返回结果
         let next = if tabs.iter().any(|t| t == "hostscan") {
             "hostscan"
+        } else if tabs.first().map(|t| t.as_str()) == Some("result")
+            && has_result && tabs.iter().any(|t| t == "result") {
+            "result"
         } else if has_chart && tabs.iter().any(|t| t == "chart") {
             "chart"
         } else if has_result && tabs.iter().any(|t| t == "result") {

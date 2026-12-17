@@ -1033,8 +1033,15 @@ class MainWindow(object):
             has_result = bool(self.result_view.rows)
         except Exception:
             has_result = False
+        # 工具把 result 排在 output_tabs 第一位（如批量 Ping）说明结果表
+        # 是主产出，跑完应停在结果页；以前一律跳图表页，
+        # 用户以为 ping 没返回结果（其实行在结果页里）
+        tabs = list(getattr(getattr(self, "current_tool", None),
+                            "output_tabs", None) or [])
         if "hostscan" in self._tab_ids:
             self._select_tab("hostscan")
+        elif tabs[:1] == ["result"] and has_result and "result" in self._tab_ids:
+            self._select_tab("result")
         elif has_chart and "chart" in self._tab_ids:
             self._select_tab("chart")
         elif has_result and "result" in self._tab_ids:

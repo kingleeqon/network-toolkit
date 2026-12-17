@@ -12,8 +12,10 @@ Python 3.8 兼容：类型注解一律 typing，禁止 list[...] / int | None。
 """
 import ipaddress
 import re
+import shutil
 import socket
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, List, Optional, Tuple
@@ -29,7 +31,31 @@ MAX_IPV6_PREFIX = 120       # IPv6 CIDR 展开上限 /120（256 地址）
 # 只解析逐包 RTT，发包/收包/丢包一律由我们自己按包计数（sent=实际调用数，
 # received=解析到的 RTT 数），回显里的 "Sent = N / Received = M" 只在一次多包
 # 调用时才有参考价值，而现在已经统一逐包调用，再解析它反而会把 sent 覆盖成 1。
-_RE_RTT = re.compile(r"(?:时间|time)\s*[=<]\s*([\d.]+)\s*ms", re.I)
+_RE_RTT = re.compile(r"(?:时间|time)\s*([=<])\s*([\d.]+)\s*ms", re.I)
+# 错误回复行（网关代答/超时/TTL 过期）不算收到回包，哪怕行里带时间字样
+_RE_ERROR_LINE = re.compile(
+    r"无法访问|请求超时|传输失败|过期|unreachable|timed out|"
+    r"expired|general failure|transmit failed", re.I)
+
+
+def parse_ping_rtts(text):
+    """从系统 ping 输出里提取逐包 RTT(ms) 列表（中英文 Windows 都认）。
+
+    「时间<1ms」记 0.5ms（本机/同网段常见，记 1 会把平均延迟抬高，
+    记 0 又像没测到）；错误回复行不计入收包。
+    """
+    rtts = []
+    for line in str(text or "").splitlines():
+        if _RE_ERROR_LINE.search(line):
+            continue
+        m = _RE_RTT.search(line)
+        if not m:
+            continue
+        value = float(m.group(2))
+        if m.group(1) == "<" and value <= 1:
+            value = 0.5
+        rtts.append(value)
+    return rtts
 
 
 @dataclass
@@ -39,10 +65,16 @@ class PingTarget:
     version: int = 4
     hostname: str = ""
     device_name: str = ""
+    resolve_error: str = ""     # 非空 = DNS 解析失败，仍要出结果行
 
     @property
     def label(self):
         return self.device_name or self.hostname or self.ip or self.raw
+
+    @property
+    def key(self):
+        """图表/结果字典的键：未解析目标没有 ip，用原始输入区分。"""
+        return self.ip or ("unresolved:" + (self.raw or self.label).lower())
 
 
 @dataclass
@@ -94,7 +126,11 @@ def _make_target(raw, dns_attempts=3, device_name=""):
         pass
     ip, ver = _resolve_host(raw, dns_attempts)
     if not ip:
-        return None
+        # 解析失败也保留目标：以前直接丢掉，单主机填错域名时
+        # 任务只报「没有可检测的目标」，结果表一行都没有
+        return PingTarget(raw=raw, ip="", version=0, hostname=raw,
+                          device_name=device_name,
+                          resolve_error="DNS 解析失败：%s" % raw)
     return PingTarget(raw=raw, ip=ip, version=ver, hostname=raw,
                       device_name=device_name)
 
@@ -159,7 +195,7 @@ def parse_targets(params, load_devices=None, warn=None):
     def add(target):
         if target is None:
             return
-        key = target.ip or target.raw.lower()
+        key = target.key
         if key in seen:
             return
         seen.add(key)
@@ -167,8 +203,8 @@ def parse_targets(params, load_devices=None, warn=None):
 
     if mode == "单主机":
         t = _make_target(params.get("single_target"), dns_attempts)
-        if t is None and warn:
-            warn("目标解析失败：%s" % params.get("single_target"))
+        if t is not None and t.resolve_error and warn:
+            warn(t.resolve_error)
         add(t)
     elif mode == "多主机":
         raw = str(params.get("multi_targets") or "")
@@ -178,10 +214,10 @@ def parse_targets(params, load_devices=None, warn=None):
                 continue
             t = _make_target(part, dns_attempts)
             if t is None:
-                if warn:
-                    warn("目标解析失败：%s" % part)
                 continue
-            if t.ip in seen:
+            if t.resolve_error and warn:
+                warn(t.resolve_error)
+            if t.key in seen:
                 dup += 1
             add(t)
     elif mode == "网段":
@@ -200,9 +236,9 @@ def parse_targets(params, load_devices=None, warn=None):
                 continue
             t = _make_target(ip, dns_attempts, device_name=getattr(dev, "hostname", "") or "")
             if t is None:
-                if warn:
-                    warn("设备清单目标解析失败：%s" % ip)
                 continue
+            if t.resolve_error and warn:
+                warn("设备清单目标解析失败：%s" % ip)
             add(t)
     else:
         raise ValueError("未知输入模式：%s" % mode)
@@ -254,19 +290,32 @@ class BasePingEngine(object):
 
 
 class SystemPingEngine(BasePingEngine):
-    name = "system"
+    name = "系统ping"
+
+    def check_available(self):
+        # 以前恒 True：ping.exe 缺失时降级分支不触发，
+        # 每个目标都抛 DependencyMissing，结果全是框架兜底行
+        return shutil.which("ping") is not None
 
     def _command(self, target, params, count):
+        size = str(int(params.get("packet_size", 64)))
+        ttl = str(int(params.get("ttl", 255)))
+        timeout_ms = int(params.get("timeout_ms", 500))
+        if sys.platform.startswith("win"):
+            cmd = ["ping"]
+            if target.version == 6:
+                cmd.append("-6")
+            cmd.extend(["-n", str(count), "-l", size, "-i", ttl,
+                        "-w", str(timeout_ms), target.ip])
+            return cmd
+        # Linux 开发/测试环境参数完全不同（-n 是不解析主机名）：
+        # 照搬 Windows 参数在 Linux 上 ping 直接报错或挂住
         cmd = ["ping"]
         if target.version == 6:
             cmd.append("-6")
-        cmd.extend([
-            "-n", str(count),
-            "-l", str(int(params.get("packet_size", 64))),
-            "-i", str(int(params.get("ttl", 255))),
-            "-w", str(int(params.get("timeout_ms", 500))),
-            target.ip,
-        ])
+        cmd.extend(["-c", str(count), "-s", size, "-t", ttl,
+                    "-W", str(max(1, int(round(timeout_ms / 1000.0)))),
+                    target.ip])
         return cmd
 
     def probe(self, target, params, cancel_event, on_packet=None):
@@ -318,12 +367,18 @@ class SystemPingEngine(BasePingEngine):
             from core.textio import decode_bytes
             text = decode_bytes(out)
             whole_text.append(text)
-            for m in _RE_RTT.finditer(text):
-                seq += 1
-                rtt = float(m.group(1))
+            # seq 用发包序号（不是收包计数）：丢包时图表 x 轴留出空缺，
+            # 以前只在收到时编号，丢了几个包曲线上完全看不出来。
+            # 丢包也回调 on_packet(seq, None)，上层据此统计发/收进度。
+            seq = idx + 1
+            rtts = parse_ping_rtts(text)
+            if rtts:
+                rtt = rtts[0]
                 series.append((seq, rtt))
                 if on_packet:
-                    on_packet(seq, rtt)     # 每收到一包立刻回调，图表据此增量刷新
+                    on_packet(seq, rtt)
+            elif on_packet:
+                on_packet(seq, None)
             # 最后一包不用再等，其余按 interval 等；分段 sleep 以便及时响应取消
             if idx < calls - 1:
                 wait_until = min(time.time() + interval, total_deadline)
@@ -379,14 +434,26 @@ class PythonPingEngine(BasePingEngine):
             seq += 1
             rtt = None
             for item in getattr(reply, "responses", []):
+                # 超时响应也可能带 time_elapsed（约等于超时时长），
+                # 不看 success 会把丢包误计成收到、延迟还特别大
+                if getattr(item, "success", True) is False:
+                    continue
                 ts = getattr(item, "time_elapsed", None)
                 if ts is not None:
                     rtt = float(ts) * 1000.0
                     break
             if rtt is not None:
                 series.append((seq, rtt))
-                if on_packet:
-                    on_packet(seq, rtt)
+            if on_packet:
+                on_packet(seq, rtt)
+            # count=1 时 pythonping 的 interval 不生效，逐包之间自己等，
+            # 否则持续模式变成突发连发、间隔参数形同虚设
+            if seq < max(1, count):
+                wait_until = time.time() + interval
+                while time.time() < wait_until:
+                    if cancel_event is not None and cancel_event.is_set():
+                        break
+                    time.sleep(min(0.2, max(0.0, wait_until - time.time())))
 
         result = PingResult(target=target, engine=self.name, sent=seq,
                             elapsed_ms=int((time.time() - start) * 1000))
