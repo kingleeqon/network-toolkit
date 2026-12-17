@@ -166,14 +166,18 @@ def _self_check_report() -> str:
 
     lines.append("")
     lines.append("=== 依赖 ===")
+    # 与 README/requirements 口径一致：依赖全部可选、缺失降级（F16）。
+    # pandas/openpyxl/matplotlib 缺失影响 CRC 类工具与 Excel 导出，
+    # 标“建议”而非“必需”；numpy 是 pandas 的传递依赖，不单独要求；
+    # requests 全仓未使用，已移除。
     need = [
-        ("pandas", True), ("openpyxl", True), ("matplotlib", True),
-        ("numpy", True), ("pythonping", False), ("requests", False),
+        ("pandas", False), ("openpyxl", False), ("matplotlib", False),
+        ("netmiko", False), ("paramiko", False), ("pythonping", False),
     ]
     missing = []
     for name, required in need:
         ok, info = _module_status(name)
-        mark = "OK" if ok else ("缺失" if required else "未装（可选）")
+        mark = "OK" if ok else "未装（可选，相关功能降级）"
         lines.append("%-12s %-4s %s" % (name, mark, info))
         if not ok and required:
             missing.append(name)
@@ -207,10 +211,10 @@ def _self_check_report() -> str:
     lines.append("")
     lines.append("=== 结论 ===")
     if missing:
-        lines.append("缺少必需依赖：%s" % "、".join(missing))
-        lines.append("处理：在该 Python 下执行  pip install -r requirements.txt")
-    else:
-        lines.append("必需依赖齐全。")
+        lines.append("缺少依赖：%s" % "、".join(missing))
+    lines.append("依赖均为可选：装齐运行依赖执行 "
+                 "pip install -r requirements.txt；"
+                 "可选增强见 requirements-optional.txt")
     if not ok:
         lines.append("系统 ping 不可用：检查 PATH、安全软件是否拦截 ICMP。")
     if not missing and ok:
@@ -342,6 +346,11 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
 
         if action == "history_list":
             tool_id = str(params.get("tool_id", ""))
+            # 与 history_load 同等路径校验：tool_id 只许工具 id 字符集，
+            # 防 ../ 穿目录列任意位置（U5）
+            import re as _re
+            if tool_id and not _re.fullmatch(r"[A-Za-z0-9_-]+", tool_id):
+                return {"ok": False, "error": "非法 tool_id"}
             out_base = BASE_DIR / "output"
             items = []
             if tool_id:
@@ -361,7 +370,9 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
                         except Exception:
                             pass
                     items.append(entry)
-            return {"ok": True, "data": {"items": items[:100]}}
+            return {"ok": True, "data": {"items": items[:100],
+                                         "total": len(items),
+                                         "truncated": len(items) > 100}}
 
         if action == "history_load":
             # 路径是 Rust 传来的，我卡死只能读 output 下的 result.json，防它穿目录

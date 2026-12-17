@@ -9,7 +9,7 @@ Rust 只重写界面（`ui/` 层），Python 逻辑层（`core/` `infra/` `tools
 ┌─────────────────────────┐        子进程 + stdout JSON 流        ┌──────────────────────────┐
 │  Rust UI (egui/eframe)  │  ──────────────────────────────────►  │  Python main.py --bridge │
 │  - 工具树 / 表单 / 结果表 │  ◄──────────────────────────────────  │  - core 任务引擎          │
-│  - 日志 / 进度 / KPI     │   stdin: {"cmd":"cancel"}            │  - 13 个工具（原样）       │
+│  - 日志 / 进度 / KPI     │   stdin: {"cmd":"cancel"}            │  - 14 个注册工具（原样）       │
 │  - src/app.rs            │                                       │  - emit → 逐行 JSON        │
 └─────────────────────────┘                                        └──────────────────────────┘
 ```
@@ -102,7 +102,7 @@ wip 提示、CJK 字体、DPI、图表网格卡片 + 实时 Ping 图（egui_plot
 端到端已验证：`demo_scan` 全流程（bridge 消息流 + 终态）、`deep_scan`、全部管理类
 action（daily_config / schedule / credential / history / export / param_options）。
 
-> 原则：13 个工具**一个都不裁剪**；wip 工具保留「开发中」提示行为。
+> 原则：14 个注册工具**一个都不裁剪**；wip 工具保留「开发中」提示行为。
 
 ## 动态选项（U5）说明
 

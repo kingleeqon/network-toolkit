@@ -556,7 +556,7 @@ impl MainApp {
             ("do_ports".to_string(), "true".to_string()),
         ];
         match run_action(&self.python, &self.app_dir, "deep_scan", &params) {
-            Ok(rx) => self.deep_rx = Some(rx),
+            Ok(handle) => self.deep_rx = Some(handle.rx),
             Err(e) => {
                 self.hostscan.scanning = None;
                 self.push_log("ERROR", format!("深度扫描启动失败：{}", e));

@@ -26,18 +26,54 @@ pub fn load_manifest(python_path: &str, app_dir: &str) -> Result<Manifest, Strin
 
     cmd.env("PYTHONIOENCODING", "utf-8"); // Windows 默认 GBK 会毁掉协议 UTF-8
     cmd.env("PYTHONUTF8", "1");
-    let output = cmd
+    // U4：同步等清单必须有超时，Python 环境坏时不能把界面卡死；
+    // stderr 落文件，失败时把尾巴带进错误信息（以前丢弃，只剩退出码）
+    let err_path = stderr_log_path(app_dir, "manifest");
+    let err_stdio = match err_path.as_ref().and_then(|p| std::fs::File::create(p).ok()) {
+        Some(f) => Stdio::from(f),
+        None => Stdio::null(),
+    };
+    let mut child = cmd
         .arg("-u")
         .arg(std::path::Path::new(app_dir).join("main.py"))
         .arg("--list-tools-json")
         .current_dir(app_dir)
-        .stderr(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(err_stdio)
+        .spawn()
         .map_err(|e| format!("无法执行清单导出: {}", e))?;
-    if !output.status.success() {
-        return Err(format!("清单导出退出码: {:?}", output.status.code()));
+    // stdout 用线程读：清单 JSON 超过管道缓冲时子进程会写阻塞，
+    // 主线程光轮询 try_wait 会假死到超时
+    let stdout_thread = child.stdout.take().map(|mut out| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            let _ = out.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("清单导出超时（30 秒），已终止子进程；                                请检查 Python 环境".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("清单导出等待失败: {}", e)),
+        }
+    };
+    let stdout_buf = stdout_thread
+        .and_then(|t| t.join().ok()).unwrap_or_default();
+    if !status.success() {
+        let tail = err_path.as_ref().map(|p| tail_of(p, 2048)).unwrap_or_default();
+        return Err(format!("清单导出退出码: {:?} {}", status.code(), tail.trim()));
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = String::from_utf8_lossy(&stdout_buf);
     serde_json::from_str::<Manifest>(text.trim()).map_err(|e| format!("清单 JSON 解析失败: {}", e))
 }
 
@@ -61,6 +97,7 @@ pub enum BridgeEvent {
 fn stderr_log_path(app_dir: &str, tag: &str) -> Option<std::path::PathBuf> {
     let dir = std::path::Path::new(app_dir).join("output").join("_ui");
     std::fs::create_dir_all(&dir).ok()?;
+    prune_stderr_logs(&dir);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -70,6 +107,31 @@ fn stderr_log_path(app_dir: &str, tag: &str) -> Option<std::path::PathBuf> {
         .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
         .collect();
     Some(dir.join(format!("stderr_{}_{}.log", safe, stamp)))
+}
+
+/// stderr 日志只增不减会把 output/_ui 堆满（U4）：保留最近 50 个、
+/// 删除 7 天前的。失败静默，不影响主流程。
+fn prune_stderr_logs(dir: &std::path::Path) {
+    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.starts_with("stderr_") && name.ends_with(".log") {
+                let mtime = e.metadata().and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                files.push((mtime, p));
+            }
+        }
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    let cutoff = std::time::SystemTime::now()
+        - std::time::Duration::from_secs(7 * 24 * 3600);
+    for (i, (mtime, p)) in files.into_iter().enumerate() {
+        if i >= 50 || mtime < cutoff {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 /// 读文件尾部（最多 max_bytes），给界面显示异常栈最后一段。
@@ -130,7 +192,8 @@ pub fn call_action(
     action: &str,
     params: &[(String, String)],
 ) -> Result<serde_json::Value, String> {
-    let rx = run_action(python_path, app_dir, action, params)?;
+    let handle = run_action(python_path, app_dir, action, params)?;
+    let rx = &handle.rx;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut result: Option<serde_json::Value> = None;
     while std::time::Instant::now() < deadline {
@@ -152,7 +215,20 @@ pub fn call_action(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+    if result.is_none() && !handle.exited.load(Ordering::SeqCst) {
+        // U4：超时必须杀子进程。以前超时后进程继续跑，credential_set
+        // 可能在界面报失败之后才生效，语义不可信
+        kill_process_tree(handle.pid);
+        return Err("操作超时（30 秒），已终止子进程；该操作未确认生效，                    请刷新后核对".to_string());
+    }
     result.ok_or_else(|| "未收到 action_result".to_string())
+}
+
+/// 一次性桥接命令的句柄：receiver + pid + 退出标记（超时强杀用）。
+pub struct ActionHandle {
+    pub rx: Receiver<BridgeEvent>,
+    pub pid: u32,
+    pub exited: Arc<AtomicBool>,
 }
 
 /// 参数打包成 stdin 首行 JSON：敏感值（凭证 secret/enable 等）不进进程命令行。
@@ -174,7 +250,7 @@ pub fn run_action(
     app_dir: &str,
     action: &str,
     params: &[(String, String)],
-) -> Result<Receiver<BridgeEvent>, String> {
+) -> Result<ActionHandle, String> {
     let mut cmd = Command::new(python_path);
     cmd.arg("-u")
         .arg(std::path::Path::new(app_dir).join("main.py"))
@@ -201,10 +277,11 @@ pub fn run_action(
         // fd 在此 drop 关闭 stdin，Python 读完首行即开始执行
     }
     let stdout = child.stdout.take().ok_or("桥接命令无 stdout")?;
+    let pid = child.id();
+    let exited = Arc::new(AtomicBool::new(false));
     let (tx, rx): (Sender<BridgeEvent>, Receiver<BridgeEvent>) = mpsc::channel();
-    spawn_stdout_reader(child, stdout, tx, err_path,
-                        Arc::new(AtomicBool::new(false)));
-    Ok(rx)
+    spawn_stdout_reader(child, stdout, tx, err_path, exited.clone());
+    Ok(ActionHandle { rx, pid, exited })
 }
 
 /// 强杀子进程树（取消兜底）：Windows 用 taskkill /T 连子孙一起杀
