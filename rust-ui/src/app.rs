@@ -2147,19 +2147,8 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
     }
     let y_label = if c.y_label.is_empty() { "值".to_string() } else { c.y_label.clone() };
     let x_label = if c.x_label.is_empty() { "序号".to_string() } else { c.x_label.clone() };
-    // 10 色循环：5 色时多接口对比第 6 条就和第 1 条同色，分不清谁是谁
-    let color_list = [
-        egui::Color32::from_rgb(231, 76, 60),
-        egui::Color32::from_rgb(52, 152, 219),
-        egui::Color32::from_rgb(39, 174, 96),
-        egui::Color32::from_rgb(155, 89, 182),
-        egui::Color32::from_rgb(230, 126, 34),
-        egui::Color32::from_rgb(22, 160, 133),
-        egui::Color32::from_rgb(192, 57, 43),
-        egui::Color32::from_rgb(127, 140, 141),
-        egui::Color32::from_rgb(212, 172, 13),
-        egui::Color32::from_rgb(125, 60, 152),
-    ];
+    // 10 色循环（与 Python chart_style 同口径的降饱和分类色）
+    let color_list = crate::theme::CHART_SERIES;
     // 全正数据把 y 轴下限钉到 0：自动定界会给出负刻度，
     // 用户会以为数据里有负数；真有负差值（计数器重置）才显示负区
     let all_nonneg = c.series.iter()
@@ -2193,7 +2182,7 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
                     egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
                         .name(&s.label)
                         .color(color_list[idx % color_list.len()])
-                        .width(2.0),
+                        .width(1.8),
                 );
             }
             // crc_trend 走势图里，每日 diff 之外我再补一条累计线
@@ -2203,8 +2192,8 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
                 plot_ui.line(
                     egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
                         .name(if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label })
-                        .color(crate::theme::INFO)
-                        .width(1.6),
+                        .color(crate::theme::CHART_ALERT)
+                        .width(1.8),
                 );
             }
         });
@@ -2260,19 +2249,28 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
         } else {
             (val.abs() / max_abs).min(1.0) as f32
         };
-        // 正增长红、负差值橙（计数器重置，不是改善）、零绿
-        let color = if val < 0.0 {
-            crate::theme::WARN
+        // 整列沉稳蓝，颜色只表状态：负差值橙（计数器重置，不是改善）、
+        // 零灰；丢包率按严重度着色（轻微橙、严重橙红）
+        let color = if is_loss {
+            if val == 0.0 {
+                crate::theme::CHART_ZERO
+            } else if val < 20.0 {
+                crate::theme::CHART_RESET
+            } else {
+                crate::theme::CHART_ALERT
+            }
+        } else if val < 0.0 {
+            crate::theme::CHART_RESET
         } else if val == 0.0 {
-            crate::theme::OK
+            crate::theme::CHART_ZERO
         } else {
-            crate::theme::ERR
+            crate::theme::CHART_PRIMARY
         };
         ui.horizontal(|ui| {
             // 标签定宽截断 + 悬浮看全名：长接口名以前把条和备注挤出卡片
             let shown = truncate_chars(label, 24);
             ui.allocate_ui_with_layout(
-                egui::vec2(label_w, 18.0),
+                egui::vec2(label_w, 17.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.label(egui::RichText::new(shown).small().monospace())
@@ -2282,7 +2280,7 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
             // 自定义画条：底槽 + 数量级网格线 + 填充 + 完整数值标注，
             // ProgressBar 的文字会被条宽截断且没法画网格
             let (rect, resp) = ui.allocate_exact_size(
-                egui::vec2(bar_w, 18.0), egui::Sense::hover());
+                egui::vec2(bar_w, 15.0), egui::Sense::hover());
             let painter = ui.painter();
             painter.rect_filled(rect, egui::Rounding::same(3.0),
                 ui.visuals().widgets.inactive.bg_fill);
@@ -2350,7 +2348,7 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
                 plot_ui.line(
                     egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
                         .name(if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label })
-                        .color(crate::theme::INFO)
+                        .color(crate::theme::CHART_ALERT)
                         .width(1.8),
                 );
             });

@@ -14,6 +14,25 @@ pub const ERR: egui::Color32 = egui::Color32::from_rgb(229, 112, 107);
 pub const WARN: egui::Color32 = egui::Color32::from_rgb(232, 184, 77);
 pub const INFO: egui::Color32 = egui::Color32::from_rgb(126, 168, 216);
 
+// 图表配色与 Python core/chart_style.py 同口径：Tableau 降饱和分类色，
+// 主色沉稳蓝、告警橙红降饱和、重置橙、零灰，不用纯红纯绿大色块。
+pub const CHART_PRIMARY: egui::Color32 = egui::Color32::from_rgb(78, 121, 167);
+pub const CHART_ALERT: egui::Color32 = egui::Color32::from_rgb(217, 106, 95);
+pub const CHART_RESET: egui::Color32 = egui::Color32::from_rgb(224, 138, 60);
+pub const CHART_ZERO: egui::Color32 = egui::Color32::from_rgb(182, 190, 201);
+pub const CHART_SERIES: [egui::Color32; 10] = [
+    egui::Color32::from_rgb(78, 121, 167),
+    egui::Color32::from_rgb(242, 142, 43),
+    egui::Color32::from_rgb(225, 87, 89),
+    egui::Color32::from_rgb(118, 183, 178),
+    egui::Color32::from_rgb(89, 161, 79),
+    egui::Color32::from_rgb(237, 201, 72),
+    egui::Color32::from_rgb(176, 122, 161),
+    egui::Color32::from_rgb(255, 157, 167),
+    egui::Color32::from_rgb(156, 117, 95),
+    egui::Color32::from_rgb(186, 176, 172),
+];
+
 const ACCENT_DARK: egui::Color32 = egui::Color32::from_rgb(240, 164, 92);   // 深色主题琥珀
 const ACCENT_LIGHT: egui::Color32 = egui::Color32::from_rgb(186, 112, 38);  // 浅色主题加深保证对比
 
