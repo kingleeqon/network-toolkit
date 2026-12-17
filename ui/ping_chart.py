@@ -21,8 +21,10 @@ _CN_FONTS = ["Microsoft YaHei", "SimHei", "SimSun", "KaiTi", "DengXian",
 _MAX_POINTS = 500
 # 多目标时最多画几条线/几根柱（图例和颜色循环都撑不住更多）
 MAX_LEGEND = 6            # 图例最多 6 条 + 省略号（多了会撑出图表底部）
-# 无回包目标（100% 丢包）在延迟图里的标记色
-_NO_REPLY_COLOR = "#e05c5c"
+from core import chart_style as cs
+
+# 无回包目标（100% 丢包）在延迟图里的标记色（降饱和橙红）
+_NO_REPLY_COLOR = cs.ALERT
 
 
 def _tight_layout_safe(fig):
@@ -142,7 +144,8 @@ def new_figure(width=7.2, height=3.2):
     """建一个只有单个坐标轴的空 Figure（实时图只建一次，之后原地重画）。"""
     _setup_font()
     from matplotlib.figure import Figure
-    fig = Figure(figsize=(width, height), dpi=100)
+    fig = Figure(figsize=(width, height), dpi=100,
+                 facecolor=cs.palette()["bg"])
     fig.add_subplot(111)
     return fig
 
@@ -165,10 +168,12 @@ def draw_latency(fig, raw):
     series, no_reply = _split_latency(raw)
     ax = _axes(fig)
     ax.clear()          # 同一 Axes 对象只清内容，对象本身不换 → hover/尺寸都不受影响
+    pal = cs.palette()
+    cs.style_figure(fig)
     has_data = False
     truncated = False
     all_x, all_y = [], []
-    for label, pts in series:
+    for idx, (label, pts) in enumerate(series):
         if len(pts or []) > _MAX_POINTS:
             truncated = True
         pts = _clamp_points(_downsample(pts))
@@ -178,7 +183,10 @@ def draw_latency(fig, raw):
         all_x += [p[0] for p in pts]
         all_y += [p[1] for p in pts]
         ax.plot([p[0] for p in pts], [p[1] for p in pts],
-                marker="o", markersize=2, linewidth=1.2, label=label)
+                marker="o", markersize=cs.MARKER_SIZE,
+                linewidth=cs.LINE_WIDTH,
+                color=pal["series"][idx % len(pal["series"])],
+                label=label)
     # 无回包的目标：只进图例，不画曲线（本来就没有点可画）
     for label in no_reply:
         ax.plot([], [], color=_NO_REPLY_COLOR, linestyle="--",
@@ -190,22 +198,18 @@ def draw_latency(fig, raw):
             y0 = 0.0  # 无回包红线贴 0 轴，不贴自动定界的负下限
             trans = blended_transform_factory(ax.transAxes, ax.transData)
             ax.plot([0.0, 1.0], [y0, y0], transform=trans,
-                    color=_NO_REPLY_COLOR, linewidth=1.2,
-                    linestyle="--", alpha=0.55)
+                    color=pal["alert"], linewidth=1.2,
+                    linestyle="--", alpha=0.7)
         except Exception:
             pass
         has_data = True
-    ax.set_xlabel("包序号")
+    # 不再设图内标题：卡片标题就在图外，图内再写一遍是重复；
+    # 降采样/无回包这类状态信息并进轴名和图例，不占标题行
+    ax.set_xlabel("包序号%s" % ("（已降采样）" if truncated else ""))
     ax.set_ylabel("RTT (ms)", labelpad=8)
     _nonneg_ylim(ax, all_y)
     _integer_xaxis(ax, max(all_x) if all_x else 0)
-    title = "延迟走势%s" % ("（已降采样）" if truncated else "")
-    if no_reply:
-        # 图内也写一句：卡片标题在图外，用户盯着图看时更容易注意到少了曲线
-        # （文案要短，卡片很窄，长句会被截断）
-        title += "（%d 个无回包）" % len(no_reply)
-    ax.set_title(title, fontsize=10)
-    ax.grid(True, alpha=0.3)
+    cs.style_axes(ax, grid_axis="y")
     if has_data:
         # 多目标时图例封顶 6 条：卡片只有 200~520px 高，9~10 行图例
         # 就算字号不放大也会撑出底部（用户看到"右边往下穿"）。
@@ -216,10 +220,12 @@ def draw_latency(fig, raw):
             labels = labels[:MAX_LEGEND] + ["…"]
         # 矮画布下纵向堆叠 5 行就会穿出图表底部，改成上方横排 3 列，
         # 无论窗口多矮都只占一两行
-        ax.legend(handles, labels, loc="upper center",
-                  bbox_to_anchor=(0.5, 1.02), ncol=3,
-                  fontsize=8, framealpha=0.85, borderpad=0.3,
-                  labelspacing=0.2, columnspacing=0.8)
+        legend = ax.legend(handles, labels, loc="upper center",
+                           bbox_to_anchor=(0.5, 1.04), ncol=3,
+                           frameon=False, handlelength=1.6,
+                           handletextpad=0.4, borderpad=0.2,
+                           labelspacing=0.25, columnspacing=1.0)
+        cs.style_legend(legend)
     _tight_layout_safe(fig)
     return fig
 
@@ -233,17 +239,28 @@ def draw_loss(fig, loss_by_target):
     items = sorted([(str(label), min(100.0, max(0.0, float(loss))))
                     for label, loss in (loss_by_target or [])],
                    key=lambda kv: -kv[1])
+    pal = cs.palette()
+    cs.style_figure(fig)
     if items:
-        ax.bar(range(len(items)), [v for _, v in items], color="#d9534f", alpha=0.85)
+        # 按严重度着色：0 丢包灰（柱高为 0 只留标注）、轻微橙、严重橙红，
+        # 不再整排纯红——全红等于没重点
+        colors = [pal["zero"] if v == 0 else
+                  (pal["reset"] if v < 20 else pal["alert"])
+                  for _, v in items]
+        ax.bar(range(len(items)), [v for _, v in items], color=colors,
+               width=cs.BAR_WIDTH, alpha=0.92)
+        for i, (_, v) in enumerate(items):
+            ax.text(i, v + 2.5, "%g%%" % v, ha="center", va="bottom",
+                    fontsize=cs.FS_NOTE, color=pal["muted"])
         ax.set_xticks(range(len(items)))
-        ax.set_xticklabels([k for k, _ in items], rotation=30, ha="right", fontsize=8)
+        ax.set_xticklabels([k for k, _ in items], rotation=20,
+                           ha="right", fontsize=cs.FS_TICK)
         ax.set_xlim(-0.5, len(items) - 0.5)
     else:
         ax.set_xlim(0, 1)
     ax.set_ylabel("丢包率 (%)", labelpad=8)
     ax.set_ylim(0, 100)
-    ax.set_title("丢包率对比")
-    ax.grid(True, axis="y", alpha=0.3)
+    cs.style_axes(ax, grid_axis="y")
     _tight_layout_safe(fig)
     return fig
 
@@ -253,10 +270,13 @@ def draw_detail(fig, result):
     _setup_font()
     ax = _axes(fig)
     ax.clear()
+    pal = cs.palette()
+    cs.style_figure(fig)
     pts = _clamp_points(_downsample(getattr(result, "series", [])))
     if pts:
         ax.plot([p[0] for p in pts], [p[1] for p in pts], "o-",
-                color="#0e8ba8", markersize=3, linewidth=1.2)
+                color=pal["primary"], markersize=cs.MARKER_SIZE,
+                linewidth=cs.LINE_WIDTH)
     text = ("目标 %s | 发包 %d / 收包 %d | 丢包 %.1f%% | 抖动 %.1fms | 平均 %.1fms"
             % (getattr(getattr(result, "target", None), "ip", "-"),
                max(0, getattr(result, "sent", 0) or 0),
@@ -264,11 +284,12 @@ def draw_detail(fig, result):
                min(100.0, max(0.0, getattr(result, "loss_pct", 0.0) or 0.0)),
                max(0.0, getattr(result, "jitter", 0.0) or 0.0),
                max(0.0, getattr(result, "rtt_avg", 0.0) or 0.0)))
-    ax.set_title(text, fontsize=9)
+    ax.set_title(text, fontsize=9, color=pal["text"])
     ax.set_xlabel("包序号")
     ax.set_ylabel("RTT (ms)", labelpad=8)
     _nonneg_ylim(ax, [p[1] for p in pts])
     _integer_xaxis(ax, max([p[0] for p in pts]) if pts else 0)
-    ax.grid(True, alpha=0.3)
+    cs.style_axes(ax, grid_axis="y")
+    ax.title.set_fontsize(9)   # 统计行较长，比规范标题小一号防溢出
     _tight_layout_safe(fig)
     return fig

@@ -197,10 +197,13 @@ class TaskEngine:
             sup = None
             try:
                 if not fig._suptitle:
-                    sup = fig.suptitle(title, fontsize=13)
+                    from core import chart_style as cs
+                    sup = fig.suptitle(title, fontsize=12, y=1.04,
+                                       color=cs.palette()["text"])
                 fig.set_size_inches(orig[0] * 2, orig[1] * 2)
                 fig.savefig(str(path), dpi=150, bbox_inches="tight",
-                            facecolor="white")
+                            pad_inches=0.15,
+                            facecolor=fig.get_facecolor())
             finally:
                 fig.set_size_inches(orig[0], orig[1])
                 if sup is not None:

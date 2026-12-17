@@ -19,6 +19,7 @@ import math
 import threading
 from pathlib import Path
 
+from core import chart_style as cs
 from core.errors import ConfigError
 from core.tool_base import BaseTool, ParamSpec
 from infra import crc_history as ch
@@ -176,7 +177,8 @@ def _insufficient_figure(Figure, days):
     2. 每行不超过 8 个字，卡片只有 266px 宽，9pt 的中文一行放得下 10 个字左右，
        写成整句（"当前仅 1 天历史（2026-10-28）"）会左右两边同时被裁掉。
     """
-    fig = Figure(figsize=(2.4, 2.2), layout="constrained", facecolor="white")
+    pal = cs.palette()
+    fig = Figure(figsize=(2.4, 2.2), layout="constrained", facecolor=pal["bg"])
     ax = fig.add_subplot(111)
     ax.axis("off")
     if days < 2:
@@ -186,9 +188,9 @@ def _insufficient_figure(Figure, days):
         head = "暂无数据"
         body = "可用历史 %d 天\n未找到该接口\n的采集记录" % days
     ax.text(0.5, 0.62, head, ha="center", va="center", transform=ax.transAxes,
-            fontsize=12, color="#b9770e", weight="bold")
+            fontsize=11, color=pal["reset"], weight="bold")
     ax.text(0.5, 0.32, body, ha="center", va="center", transform=ax.transAxes,
-            fontsize=9, color="#7f8c8d", linespacing=1.9)
+            fontsize=8.5, color=pal["muted"], linespacing=1.9)
     return fig
 
 
@@ -707,10 +709,14 @@ class CrcTrendTool(BaseTool):
         use_log = (bool(log_axis) and not has_neg and len(pos) == len(values)
                    and len(values) > 1 and max(pos) / float(min(pos)) >= 10)
 
-        fig = Figure(figsize=(5.2, 3.1), layout="constrained")
+        pal = cs.palette()
+        fig = Figure(figsize=(5.2, 3.1), layout="constrained",
+                     facecolor=pal["bg"])
         ax = fig.add_subplot(111)
-        colors = ["#e74c3c" if v > 0 else ("#e67e22" if v < 0 else "#95a5a6")
-                  for v in values]
+        # 整列沉稳蓝：排行本身已按大小排，纯红大柱只会刺眼；
+        # 颜色只表状态——重置橙、零灰
+        colors = [pal["primary"] if v > 0 else
+                  (pal["reset"] if v < 0 else pal["zero"]) for v in values]
         from matplotlib.ticker import (FixedLocator, FuncFormatter,
                                        MaxNLocator, NullFormatter,
                                        NullLocator)
@@ -723,7 +729,7 @@ class CrcTrendTool(BaseTool):
             if hi - lo < 2:
                 lo = hi - 2
             ax.barh(range(len(labels)), [x - lo for x in logs], left=lo,
-                    color=colors, height=0.72)
+                    color=colors, height=cs.BAR_HEIGHT)
             ax.set_xlim(lo, hi)
             ticks = [k for k in range(int(math.ceil(lo)),
                                       int(math.floor(hi)) + 1)]
@@ -734,14 +740,15 @@ class CrcTrendTool(BaseTool):
                      if lo < k + math.log10(m) < hi]
             ax.xaxis.set_minor_locator(FixedLocator(minor))
             ax.xaxis.set_minor_formatter(NullFormatter())
-            ax.grid(axis="x", which="major", alpha=0.35)
-            ax.grid(axis="x", which="minor", alpha=0.12)
+            cs.style_axes(ax, grid_axis="x")
+            ax.grid(axis="x", which="minor", color=pal["grid"],
+                    linewidth=0.5, alpha=0.55)
             for i, (v, x) in enumerate(zip(values, logs)):
                 ax.text(x + 0.04, i, _cn_num(v), va="center", ha="left",
-                        fontsize=7, color="#555555", clip_on=False)
+                        fontsize=cs.FS_NOTE, color=pal["muted"], clip_on=False)
         elif has_neg:
             # 负差值=计数器重置：symlog 显示负区，刻度含负数量级和 0
-            ax.barh(range(len(labels)), values, color=colors, height=0.72)
+            ax.barh(range(len(labels)), values, color=colors, height=cs.BAR_HEIGHT)
             ax.set_xscale("symlog", linthresh=1.0)
             lo_v, hi_v = min(values), max(values)
             ax.set_xlim(lo_v * 2.5 if lo_v < 0 else -1,
@@ -757,23 +764,23 @@ class CrcTrendTool(BaseTool):
                 FuncFormatter(lambda x, _p=None: _axis_num(x)))
             ax.xaxis.set_minor_locator(NullLocator())
             ax.xaxis.set_minor_formatter(NullFormatter())
-            ax.grid(axis="x", alpha=0.3)
-            ax.axvline(0, color="#888888", lw=0.7, ls="--", alpha=0.7)
+            cs.style_axes(ax, grid_axis="x")
+            ax.axvline(0, color=pal["axis"], lw=0.8, ls="--", alpha=0.8)
             for i, v in enumerate(values):
                 note = _cn_num(v) + ("（重置）" if v < 0 else "")
                 ax.text(v * 1.18 if v > 0 else (v * 1.18 if v < 0 else 1.2),
                         i, note, va="center",
                         ha="left" if v >= 0 else "right",
-                        fontsize=7, color="#555555", clip_on=False)
+                        fontsize=cs.FS_NOTE, color=pal["muted"], clip_on=False)
         else:
             # 线性轴从 0 起：柱长比例真实，右界只留标注余量
-            ax.barh(range(len(labels)), values, color=colors, height=0.72)
+            ax.barh(range(len(labels)), values, color=colors, height=cs.BAR_HEIGHT)
             hi_v = max(values) if values else 0
             ax.set_xlim(0, hi_v * 1.22 if hi_v > 0 else 1)
             ax.xaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
             ax.xaxis.set_major_formatter(
                 FuncFormatter(lambda x, _p=None: _axis_num(x)))
-            ax.grid(axis="x", alpha=0.3)
+            cs.style_axes(ax, grid_axis="x")
             for i, v in enumerate(values):
                 ax.text(v + hi_v * 0.015, i, _cn_num(v), va="center",
                         ha="left", fontsize=7, color="#555555",
@@ -782,12 +789,8 @@ class CrcTrendTool(BaseTool):
         # 排名序号（rows 是下→上显示序，最后一行是第 1 名）
         labels = ["%d. %s" % (len(rows) - i, lab)
                   for i, lab in enumerate(labels)]
-        ax.set_yticklabels(labels, fontsize=7.5)
-        ax.set_xlabel(value_label + ("（对数坐标）" if use_log else ""),
-                      fontsize=8)
-        ax.tick_params(axis="x", labelsize=7.5)
-        for spine in ("top", "right"):
-            ax.spines[spine].set_visible(False)
+        ax.set_yticklabels(labels, fontsize=cs.FS_TICK, color=pal["text"])
+        ax.set_xlabel(value_label + ("（对数坐标）" if use_log else ""))
 
         items = []
         for r, lab in zip(rows, labels):
@@ -800,94 +803,102 @@ class CrcTrendTool(BaseTool):
 
     @staticmethod
     def _trend_figure(Figure, df, device, iface):
-        """单个接口的每日 CRC 走势（左轴：当日差值柱 + 右轴：当日累计线）。
+        """单个接口的每日 CRC 走势（左轴：当日差值柱 + 右轴：区间累计增量线）。
 
-        差值画柱、累计画线：两条都画折线的话，累计值本质是差值的逐日累加，
-        形状几乎一样，在图上完全重叠，看不出哪条是哪条。
+        累计口径用「区间累计增量」：从首日差值起只累加正增长。
+        以前画 CRC 绝对值（动辄两千多万），相对每日差值几乎是平线，
+        末端标注还和柱值重叠，看不出趋势。重置日差值为负，不计入
+        累计、线在该点断开并标注「重置」。
         """
         trend = ch.iface_trend(df, device, iface)
         if trend.empty or len(trend) < 2:
-            # 单点构不成走势，直接跳过（由调用方出一张总的提示卡）
             return None
         dates = trend[ch._COL_DATE].tolist()
         diff = trend[ch._COL_DIFF].tolist()
-        today = trend[ch._COL_TODAY].tolist()
         xs = list(range(len(dates)))
+        # 区间累计增量：只累加正增长，重置（负差值）不扣减
+        cum, running = [], 0
+        for v in diff:
+            if v > 0:
+                running += v
+            cum.append(running)
 
-        # 竖一点的比例：卡片本身就是竖长形，横向铺满会被压成一条
-        fig = Figure(figsize=(3.6, 3.0), layout="constrained")
+        pal = cs.palette()
+        fig = Figure(figsize=(3.6, 3.0), layout="constrained",
+                     facecolor=pal["bg"])
         ax1 = fig.add_subplot(111)
-        # 负差值是计数器重置（清零/重启），不是链路变好：橙色区别于
-        # 增长红/零绿，并逐根标注「重置」，免得用户问负数哪来的
-        bar_colors = ["#e74c3c" if v > 0 else ("#e67e22" if v < 0 else "#27ae60")
-                      for v in diff]
-        ax1.bar(xs, diff, width=0.55, color=bar_colors, alpha=0.85,
+        bar_colors = [pal["primary"] if v > 0 else
+                      (pal["reset"] if v < 0 else pal["zero"]) for v in diff]
+        ax1.bar(xs, diff, width=cs.BAR_WIDTH, color=bar_colors, alpha=0.92,
                 label="每日差值")
-        ax1.set_ylabel("每日差值（个）", color="#e74c3c", fontsize=8)
-        ax1.tick_params(axis="y", labelcolor="#e74c3c", labelsize=7)
-        ax1.tick_params(axis="x", labelsize=7)
-        ax1.grid(alpha=0.3, axis="y")
+        ax1.set_ylabel("每日差值（个）")
+        cs.style_axes(ax1, grid_axis="y")
 
         ax2 = ax1.twinx()
-        # 累计线在重置日断开：计数器清零后绝对值跳水是重置假象，
-        # 连成斜线会误读成 CRC 在下降；断开+标注才诚实
-        today_plot = [float("nan") if (v < 0 or t < 0) else t
-                      for v, t in zip(diff, today)]
-        ax2.plot(xs, today_plot, marker="s", ms=3.5, lw=1.6,
-                 color="#3498db", label="CRC累计")
-        ax2.set_ylabel("CRC累计（个）", color="#3498db", fontsize=8)
-        ax2.tick_params(axis="y", labelcolor="#3498db", labelsize=7)
-        # 折线压到柱子之上，避免被柱遮住
+        # 累计线在重置日断开：清零当天的点画出来会误读成趋势拐点
+        cum_plot = [float("nan") if v < 0 else float(c)
+                    for v, c in zip(diff, cum)]
+        ax2.plot(xs, cum_plot, marker="o", ms=cs.MARKER_SIZE,
+                 lw=cs.LINE_WIDTH, color=pal["alert"],
+                 label="区间累计增量")
+        ax2.set_ylabel("区间累计增量（个）")
+        cs.style_axes(ax2, grid_axis=None)
+        # 双轴图右轴是信息轴：右边框保留浅灰，上边框去掉
+        ax2.spines["right"].set_visible(True)
+        ax2.spines["right"].set_color(pal["axis"])
         ax2.set_zorder(ax1.get_zorder() + 1)
         ax2.patch.set_visible(False)
 
-        # 明细图左右各挂一个 y 轴标签，坐标区窄：日期最多 4 个、斜排防重叠
         ticks = _tick_positions(len(dates), 4)
         ax1.set_xticks(ticks)
-        ax1.set_xticklabels([dates[i][-5:] for i in ticks], fontsize=7,
-                            rotation=30, ha="left")
-        ax1.axhline(0, color="#888888", lw=0.6, ls="--", alpha=0.7)
-        # 双轴都用万/亿简写，避免窄图刻度重叠
+        ax1.set_xticklabels([dates[i][-5:] for i in ticks],
+                            fontsize=cs.FS_TICK, rotation=30, ha="left")
+        ax1.axhline(0, color=pal["axis"], lw=0.8, ls="--", alpha=0.8)
         from matplotlib.ticker import FuncFormatter, MaxNLocator
-        # 全正数据 y 轴下限钉 0：自动定界会给出负刻度，用户会以为有负差值。
-        # 只有真有负差值（重置）时才显示负区。
+        # 全正数据 y 轴下限钉 0；只有真有负差值（重置）才显示负区
         d_lo, d_hi = min(diff), max(diff)
-        ax1.set_ylim(0 if d_lo >= 0 else d_lo * 1.25,
-                     d_hi * 1.18 if d_hi > 0 else 1)
-        # 累计值是非负量：右轴下限永远钉 0，异常负累计已断线不画
-        t_vals = [t for t in today if t == t and t >= 0]
-        ax2.set_ylim(0, max(t_vals) * 1.18 if t_vals and max(t_vals) > 0 else 1)
+        ax1.set_ylim(0 if d_lo >= 0 else d_lo * 1.3,
+                     d_hi * 1.22 if d_hi > 0 else 1)
+        # 累计增量是非负量：右轴下限永远钉 0，留足标注余量
+        ax2.set_ylim(0, max(cum) * 1.22 if cum and max(cum) > 0 else 1)
         for x, v in zip(xs, diff):
             if v < 0:
                 ax1.annotate("重置", (x, v), textcoords="offset points",
-                             xytext=(0, -11), ha="center", fontsize=7,
-                             color="#e67e22")
+                             xytext=(0, -11), ha="center",
+                             fontsize=cs.FS_NOTE, color=pal["reset"])
         for axis in (ax1.yaxis, ax2.yaxis):
             axis.set_major_locator(MaxNLocator(nbins=4, integer=True))
             axis.set_major_formatter(FuncFormatter(_cn_num))
 
         h1, l1 = ax1.get_legend_handles_labels()
         h2, l2 = ax2.get_legend_handles_labels()
-        # 图例放到坐标区上方横排：卡片是竖长形，图例放在轴内会压住右侧刻度
-        ax1.legend(h1 + h2, l1 + l2, fontsize=7, loc="lower left",
-                   bbox_to_anchor=(0.0, 1.01), ncol=2, frameon=False,
-                   handlelength=1.2, columnspacing=0.9, borderaxespad=0.1)
-        ax1.spines["top"].set_visible(False)
+        legend = ax1.legend(h1 + h2, l1 + l2, loc="lower left",
+                            bbox_to_anchor=(0.0, 1.01), ncol=2,
+                            frameon=False, handlelength=1.4,
+                            handletextpad=0.4, columnspacing=1.0,
+                            borderaxespad=0.1)
+        cs.style_legend(legend)
 
-        # 末点标注最新差值/累计，一眼看到当前状态，不用悬浮逐点找
+        # 末点标注错开：柱值标柱顶上方，累计标线端下方，不再重叠
         if xs:
             ax1.annotate(_cn_num(diff[-1]), (xs[-1], diff[-1]),
-                         textcoords="offset points", xytext=(0, 4),
-                         ha="center", fontsize=7, color="#e74c3c")
-            ax2.annotate(_cn_num(today[-1]), (xs[-1], today[-1]),
-                         textcoords="offset points", xytext=(0, 4),
-                         ha="center", fontsize=7, color="#3498db")
+                         textcoords="offset points", xytext=(0, 5),
+                         ha="center", fontsize=cs.FS_NOTE,
+                         color=pal["muted"])
+            if diff[-1] >= 0:
+                ax2.annotate(_cn_num(cum[-1]), (xs[-1], cum[-1]),
+                             textcoords="offset points", xytext=(0, -14),
+                             ha="center", fontsize=cs.FS_NOTE,
+                             color=pal["alert"],
+                             bbox=dict(boxstyle="round,pad=0.25",
+                                       facecolor=pal["bg"], alpha=0.85,
+                                       edgecolor="none"))
         fig._ntk_hover = {
             "horizontal": False,
             "value_label": "CRC差值",
             "items": [{"title": dates[i],
-                       "sub": "累计 %s%s" % (
-                           today[i],
+                       "sub": "区间累计增量 %s%s" % (
+                           cum[i],
                            "（计数器重置）" if diff[i] < 0 else ""),
                        "value": diff[i]} for i in range(len(dates))],
         }
@@ -914,31 +925,32 @@ class CrcTrendTool(BaseTool):
             return None          # 不足两个接口就没有"对比"可言
 
         from matplotlib.ticker import FuncFormatter, MaxNLocator
-        fig = Figure(figsize=(3.6, 3.0), layout="constrained")
+        pal = cs.palette()
+        fig = Figure(figsize=(3.6, 3.0), layout="constrained",
+                     facecolor=pal["bg"])
         ax = fig.add_subplot(111)
         xs = list(range(len(dates)))
         # 颜色+标记形状双通道区分：颜色相近时靠形状也能分辨（色觉友好）
-        palette = ["#e74c3c", "#3498db", "#27ae60", "#9b59b6", "#e67e22",
-                   "#16a085", "#c0392b", "#2c3e50", "#d4ac0d", "#7d3c98"]
+        palette = pal["series"]
         markers = ["o", "s", "^", "D", "v", "P", "X", "*", "h", "+"]
         chart_series = []
+        end_labels = []
         for idx, (ifc, tr) in enumerate(series):
             m = dict(zip(tr[ch._COL_DATE].tolist(), tr[ch._COL_DIFF].tolist()))
             # 某天该接口缺数据时留空（NaN）：折线断开，比补 0 更诚实
             ys = [m.get(d, float("nan")) for d in dates]
             color = palette[idx % len(palette)]
-            ax.plot(xs, ys, marker=markers[idx % len(markers)], ms=3.5,
-                    lw=1.6, color=color, label=_short(ifc, 12))
-            # 线尾标注最新值：图例颜色对不上时也能直接认线
+            ax.plot(xs, ys, marker=markers[idx % len(markers)],
+                    ms=cs.MARKER_SIZE, lw=cs.LINE_WIDTH,
+                    color=color, label=_short(ifc, 12))
+            # 线尾标注最新值：先收集，画完统一错开（小值挤在轴底会叠字）
             last = [(x, y) for x, y in zip(xs, ys) if y == y]
             if last:
-                ax.annotate(_cn_num(last[-1][1]), last[-1],
-                            textcoords="offset points", xytext=(3, 3),
-                            fontsize=6.5, color=color)
+                end_labels.append((last[-1][0], last[-1][1], color))
             chart_series.append({
                 "label": _short(ifc, 12),
                 "points": [[x, y] for x, y in zip(xs, ys) if y == y]})
-        ax.set_ylabel("每日差值（个）", fontsize=8)
+        ax.set_ylabel("每日差值（个）")
         # 全正数据下限钉 0，不出现负刻度；真有负差值（重置）才显示负区
         all_y = [y for _ifc, tr in series
                  for y in tr[ch._COL_DIFF].tolist()]
@@ -950,20 +962,32 @@ class CrcTrendTool(BaseTool):
                         max(all_y) * 1.18 if max(all_y) > 0 else 1)
         else:
             ax.set_ylim(0, 1)
-        ax.grid(alpha=0.3, axis="y")
-        ax.axhline(0, color="#888888", lw=0.6, ls="--", alpha=0.7)
+        cs.style_axes(ax, grid_axis="y")
+        ax.axhline(0, color=pal["axis"], lw=0.8, ls="--", alpha=0.8)
+        # 线尾标注按值排序逐个抬高，相邻太近时错开一档不叠字
+        y_span = ax.get_ylim()[1] - ax.get_ylim()[0] or 1
+        placed = []
+        for ex, ey, color in sorted(end_labels, key=lambda t: t[1]):
+            dy = 3
+            while any(abs((ey + dy / 72.0 * y_span / 3.0) - py) < y_span * 0.035
+                      for py in placed):
+                dy += 9
+            placed.append(ey + dy / 72.0 * y_span / 3.0)
+            ax.annotate(_cn_num(ey), (ex, ey),
+                        textcoords="offset points", xytext=(4, dy),
+                        fontsize=cs.FS_NOTE, color=color)
         ticks = _tick_positions(len(dates), 3)
         ax.set_xticks(ticks)
-        ax.set_xticklabels([dates[i][-5:] for i in ticks], fontsize=7)
-        ax.tick_params(axis="y", labelsize=7)
+        ax.set_xticklabels([dates[i][-5:] for i in ticks],
+                           fontsize=cs.FS_TICK)
         ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
         ax.yaxis.set_major_formatter(FuncFormatter(_cn_num))
         # 图例单列放在坐标区左上：接口名横排 3 个就要 300px+，
         # 比卡片还宽，constrained_layout 会把坐标区压成一条竖线（实测只剩 10px 宽）
-        ax.legend(fontsize=6.5, loc="upper left", ncol=1, frameon=True,
-                  framealpha=0.85, edgecolor="#dddddd", handlelength=1.2,
-                  borderpad=0.3, labelspacing=0.35)
-        ax.spines["top"].set_visible(False)
+        legend = ax.legend(loc="upper left", ncol=1, frameon=False,
+                           handlelength=1.4, handletextpad=0.4,
+                           borderaxespad=0.1, labelspacing=0.35)
+        cs.style_legend(legend)
         # 给 Rust UI 的结构化数据：以前没挂数据，对比图在 Rust 版直接消失
         fig._ntk_chart = {
             "kind": "line", "series": chart_series,

@@ -872,6 +872,7 @@ class MainWindow(object):
         body = self.tabs.body
         self.result_view = ResultView(body)
         self.chart_view = ChartView(body)
+        self.chart_view.set_theme(self._theme_mode)
         self.host_scan_view = HostScanView(body, p)
         self.host_scan_view.on_pick = self._on_host_pick
         self.log_view = LogView(body, height=9)
@@ -1598,6 +1599,7 @@ class MainWindow(object):
         save_ui_pref({"theme": name})
         # tk 原生控件不跟 ttk 主题走，统一重新着色
         self._refresh_theme_colors()
+        self.chart_view.set_theme(mode)
         # 主题变了，重建所有依赖语义色的标签
         self.result_view.refresh_tag_colors()
         self.log_view.refresh_level_colors()

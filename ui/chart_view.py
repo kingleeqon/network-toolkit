@@ -22,6 +22,8 @@ import ttkbootstrap as ttk
 from ttkbootstrap.dialogs import Messagebox
 from ttkbootstrap.tooltip import ToolTip
 
+from core import chart_style as cs
+
 GRID_COLS = 1            # 一行一张图，铺满整行（用户明确要求）
 CARD_PAD = 4             # 卡片间距
 # 单列铺满后卡片宽度接近整块输出区（770~1600px）。原来的 1.168 斜率是按
@@ -350,7 +352,8 @@ class ChartView(object):
                 dpi = EXPORT_DPI
             # 不再用 bbox_inches="tight"：constrained_layout 已算好边距，
             # 再 tight 一次会和布局引擎抢边距，且输出宽度不可控
-            fig.savefig(path, dpi=dpi, facecolor="white")
+            # 底色跟随图本身（深色主题导出深底，不再白底配浅字）
+            fig.savefig(path, dpi=dpi, facecolor=fig.get_facecolor())
         finally:
             for t in hidden:
                 try:
@@ -860,6 +863,18 @@ class ChartView(object):
                 ln.set_markersize(ms * k)
             except Exception:
                 pass
+
+    def set_theme(self, mode):
+        """深浅主题切换：新图按新主题建，已有图就地重涂底色/文字。"""
+        dark = (mode == "dark")
+        cs.set_dark_mode(dark)
+        for rec in self._items:
+            try:
+                cs.restyle_figure(rec["figure"], dark)
+                if rec.get("canvas") is not None:
+                    rec["canvas"].draw_idle()
+            except Exception:
+                continue
 
     def set_font_scale(self, scale):
         """全局字号比例（所有已渲染图表立即生效，新建图表也沿用）。"""

@@ -35,7 +35,7 @@ def _hover_to_data(fig: Any, title: str) -> Optional[Dict[str, Any]]:
             "values": [values[i] for i in order],
             "notes": [notes[i] for i in order],
         }
-    # 纵向图里 sub 写着「累计 xxx」，我试着把它抠出来当第二条线
+    # 纵向图里 sub 写着「区间累计增量 xxx」，我试着把它抠出来当第二条线
     today = [_parse_sub_number(n) for n in notes]
     data: Dict[str, Any] = {
         "kind": "bar", "title": title, "horizontal": False,
@@ -44,7 +44,7 @@ def _hover_to_data(fig: Any, title: str) -> Optional[Dict[str, Any]]:
     }
     if any(v is not None for v in today):
         data["secondary"] = [v if v is not None else 0 for v in today]
-        data["secondary_label"] = "累计"
+        data["secondary_label"] = "区间累计增量"
     return data
 
 
