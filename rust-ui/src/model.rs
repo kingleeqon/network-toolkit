@@ -199,6 +199,14 @@ pub struct ControlInfo {
     pub output_dir: String,
     #[serde(default)]
     pub stats: Stats,
+    /// 工具自报的真实工作量（设备数/记录数/图表数），stats 只是结果行口径
+    #[serde(default)]
+    pub tool_summary: Value,
+    /// 部分完成原因，非空时状态为 PARTIAL
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub chart_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -245,7 +253,8 @@ pub struct ErrorInfo {
 /// 我留着给汇总页用，顺便在 KPI 上兜底。
 #[derive(Debug, Clone, Deserialize)]
 pub struct DoneInfo {
-    #[serde(default)] pub summary: Stats,
+    #[serde(default)] pub summary: Value,
+    #[serde(default)] pub warnings: Vec<String>,
 }
 
 // ---------- 图表数据：Python 那边从 Figure/raw 里提好送过来的 ----------

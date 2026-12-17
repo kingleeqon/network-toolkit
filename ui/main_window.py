@@ -1313,9 +1313,22 @@ class MainWindow(object):
             p = Path(output_dir) / "summary.json"
             try:
                 data = json.loads(p.read_text(encoding="utf-8"))
+                tool_summary = data.get("tool_summary") or {}
+                if tool_summary:
+                    lines.append("工具统计（真实工作量）：")
+                    for k, v in tool_summary.items():
+                        lines.append("  %s：%s" % (k, v))
+                    lines.append("")
+                lines.append("结果行统计：")
                 stats = data.get("stats") or {}
                 for k, v in stats.items():
                     lines.append("  %s：%s" % (k, v))
+                warnings = data.get("warnings") or []
+                if warnings:
+                    lines.append("")
+                    lines.append("部分完成：")
+                    for w in warnings:
+                        lines.append("  %s" % w)
                 reasons = data.get("fail_reason_count") or {}
                 lines.append("")
                 if reasons:
@@ -3124,9 +3137,27 @@ class MainWindow(object):
         lines.append("任务：%s" % (self.current_tool.name if self.current_tool else "-"))
         lines.append("状态：%s" % STATE_STYLE.get(engine.state, (None, engine.state))[1])
         lines.append("")
+        # stats 是结果行口径，tool_summary 才是真实工作量，分开标注
+        tool_summary = getattr(engine, "tool_summary", {}) or {}
+        if tool_summary:
+            lines.append("工具统计（真实工作量）：")
+            for key, val in tool_summary.items():
+                lines.append("  %s：%s" % (key, val))
+            lines.append("")
+        lines.append("结果行统计：")
         stats = getattr(engine, "stats", {}) or {}
         for key, val in stats.items():
             lines.append("  %s：%s" % (key, val))
+        warnings = getattr(engine, "warnings", []) or []
+        if warnings:
+            lines.append("")
+            lines.append("部分完成：")
+            for w in warnings:
+                lines.append("  %s" % w)
+        chart_files = getattr(engine, "chart_files", []) or []
+        if chart_files:
+            lines.append("")
+            lines.append("图表文件：%s" % "、".join(chart_files))
         lines.append("")
         reasons = getattr(engine, "fail_reason_count", {}) or {}
         if reasons:

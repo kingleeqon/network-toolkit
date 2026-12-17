@@ -266,7 +266,7 @@ struct MainApp {
     logs: Vec<(String, String)>, // (level, msg)
     progress: (i64, i64, String),
     control: Option<ControlInfo>,
-    done_summary: Option<network_toolkit_ui::model::Stats>, // done 消息的 summary
+    done_summary: Option<serde_json::Value>, // done 消息的 summary（工具自报口径）
     active_tab: String,
     // Python stderr 尾巴：进程退出时拿它兜底报错，别再让崩溃无声无息
     last_stderr: Option<String>,
@@ -2053,8 +2053,28 @@ fn render_summary(ui: &mut egui::Ui, ctrl: &Option<ControlInfo>) {
         ui.label(format!("退出码：{}", c.exit_code));
         ui.label(format!("输出目录：{}", c.output_dir));
         ui.separator();
-        ui.label(format!("总数 {} / 成功 {} / 部分 {} / 失败 {} / 跳过 {}",
+        // stats 是结果行口径，tool_summary 才是真实工作量，分开标注
+        if let Some(obj) = c.tool_summary.as_object() {
+            if !obj.is_empty() {
+                ui.label("工具统计（真实工作量）：");
+                for (k, v) in obj {
+                    ui.label(format!("  {}：{}", k, v));
+                }
+                ui.separator();
+            }
+        }
+        ui.label(format!("结果行 总数 {} / 成功 {} / 部分 {} / 失败 {} / 跳过 {}",
             c.stats.total, c.stats.success, c.stats.partial, c.stats.fail, c.stats.skipped));
+        if !c.warnings.is_empty() {
+            ui.separator();
+            ui.label("部分完成：");
+            for w in &c.warnings {
+                ui.label(format!("  {}", w));
+            }
+        }
+        if !c.chart_files.is_empty() {
+            ui.label(format!("图表文件：{}", c.chart_files.join("、")));
+        }
     } else { ui.label("暂无汇总"); }
 }
 
