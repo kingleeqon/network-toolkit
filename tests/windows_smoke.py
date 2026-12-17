@@ -24,6 +24,8 @@ def check(name, ok, detail=""):
     print("[%s] %s %s" % ("PASS" if ok else "FAIL", name, detail))
     if not ok:
         FAILURES.append(name)
+        esc = detail.replace("%", "%25").replace("\n", "%0A")
+        print("::error title=SMOKE FAIL %s::%s" % (name, esc[-1000:]))
 
 
 def run_cli(args, timeout=180):

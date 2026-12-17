@@ -26,10 +26,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
       - name: 全量单元测试
-        run: python -m unittest discover -s tests -v
+        run: python tests/run_ci.py
       - name: 工具清单与自检
+        if: always()
         run: |
           python main.py --list-tools
           python main.py --selftest
       - name: Windows 功能冒烟（ping回环/CRC选目录/DPAPI）
+        if: always()
         run: python tests/windows_smoke.py
