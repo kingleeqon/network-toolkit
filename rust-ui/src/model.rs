@@ -628,9 +628,9 @@ mod tests {
         let done = parse_line(r#"{"type":"done","payload":{"summary":{"total":8,"success":6,"fail":2}}}"#).unwrap();
         assert!(done.as_error().is_none(), "done 不能被当成 error");
         let d = done.as_done().unwrap();
-        assert_eq!(d.summary.total, 8);
-        assert_eq!(d.summary.success, 6);
-        assert_eq!(d.summary.fail, 2);
+        assert_eq!(d.summary["total"], 8);
+        assert_eq!(d.summary["success"], 6);
+        assert_eq!(d.summary["fail"], 2);
     }
 
     #[test]
