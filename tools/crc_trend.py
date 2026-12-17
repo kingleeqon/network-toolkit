@@ -24,7 +24,8 @@ from core.tool_base import BaseTool, ParamSpec
 from infra import crc_history as ch
 
 # matplotlib 中文字体（按可用性降级）
-_CN_FONTS = ["Microsoft YaHei", "SimHei", "SimSun", "KaiTi", "DengXian"]
+_CN_FONTS = ["Microsoft YaHei", "SimHei", "SimSun", "KaiTi", "DengXian",
+             "Noto Sans CJK SC", "Noto Serif CJK SC", "WenQuanYi Micro Hei"]
 
 # 每张排行图最多展示的接口数（卡片高约 410px，再多标签就会互相压）
 _PER_CHART_MAX = 22
@@ -202,6 +203,18 @@ def _setup_matplotlib():
             if name in available:
                 rcParams["font.sans-serif"] = [name]
                 break
+        else:
+            # 字体文件在系统里但 matplotlib 缓存没收录时，按文件名找 CJK 字体注册
+            for f in font_manager.findSystemFonts():
+                low = f.lower()
+                if "cjk" in low or "wqy" in low or "hei" in low:
+                    try:
+                        font_manager.fontManager.addfont(f)
+                        rcParams["font.sans-serif"] = [
+                            font_manager.FontProperties(fname=f).get_name()]
+                        break
+                    except Exception:
+                        continue
         rcParams["axes.unicode_minus"] = False
         return Figure
     except Exception:
