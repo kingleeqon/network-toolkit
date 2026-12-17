@@ -234,7 +234,7 @@ def _build_device_opts(df):
 def start_preload(callback=None):
     """后台反序列化历史缓存并预算下拉选项。
 
-    主线程任何时候都不会调用 pd.read_pickle：缓存未就绪就先显示占位选项，
+    主线程任何时候都不会同步读缓存：缓存未就绪就先显示占位选项，
     预热完成后通过 callback 通知（callback 投递到主线程队列，不碰 Tk）。
     """
     global _PRELOADING, _ON_READY

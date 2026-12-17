@@ -9,8 +9,14 @@
 
 Python 3.8 兼容。可选依赖 pandas（缺失时降级提示）。
 """
+import json
+import logging
 import re
 from pathlib import Path
+
+from core.textio import atomic_write_text, load_json_adaptive
+
+logger = logging.getLogger(__name__)
 
 # Excel 列名（与 crc_compare.py 的 _EXCEL_COLUMNS 一致）
 _COL_DATE = "日期"
@@ -23,7 +29,13 @@ _COL_VENDOR = "厂商"
 
 # 缓存版本：解析逻辑变更时自增，令旧缓存失效
 # v2：设备/接口/厂商名统一 strip（兼容采集日志里的尾部空格脏数据）
-_CACHE_VERSION = 2
+# v3（S12）：pickle → JSON。旧 .history_cache.pkl 不再读取（pickle 反序列化
+# 等于执行文件里的代码，output 目录常被拷贝/共享，不能信任）；旧文件留着
+# 无害，可手动删除。新缓存 .history_cache.json 纯数据，损坏只会重扫。
+_CACHE_VERSION = 3
+_CACHE_NAME = ".history_cache.json"
+_COLUMNS = ["日期", "设备名称", "接口名称", "今日CRC值", "昨日CRC值",
+            "CRC差值", "厂商"]
 
 
 def _guess_date_from_dir(dir_name):
@@ -64,21 +76,40 @@ def _fingerprint(files):
     return tuple(out)
 
 
+def _df_from_cache(cached):
+    """缓存 dict → DataFrame（结构不对返回 None，绝不反序列化任意对象）。"""
+    import pandas as pd
+    if not isinstance(cached, dict) or cached.get("version") != _CACHE_VERSION:
+        return None
+    records = cached.get("records")
+    if not isinstance(records, list):
+        return None
+    df = pd.DataFrame(records, columns=_COLUMNS)
+    for col in (_COL_TODAY, _COL_YESTERDAY, _COL_DIFF):
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype("int64")
+    return df
+
+
+def _read_cache(cache_file):
+    try:
+        if not cache_file.is_file():
+            return None
+        return load_json_adaptive(cache_file)
+    except Exception as exc:
+        logger.warning("CRC 历史缓存读取失败，将重新扫描：%s", exc)
+        return None
+
+
 def load_cached(output_base):
     """只读取已有缓存，不触发解析（供 UI 渲染下拉选项用，避免阻塞界面）。
 
     缓存不存在或版本不符时返回 None。
     """
     try:
-        import pandas as pd
-        from pathlib import Path
-        cache_file = Path(output_base) / "output" / "crc_compare" / ".history_cache.pkl"
-        if not cache_file.is_file():
-            return None
-        cached = pd.read_pickle(str(cache_file))
-        if (isinstance(cached, dict)
-                and cached.get("version") == _CACHE_VERSION):
-            return cached.get("df")
+        cache_file = Path(output_base) / "output" / "crc_compare" / _CACHE_NAME
+        cached = _read_cache(cache_file)
+        if cached is not None:
+            return _df_from_cache(cached)
     except Exception:
         pass
     return None
@@ -91,7 +122,7 @@ def scan_history(output_base, use_cache=True):
     返回 None 表示无数据或 pandas 缺失（调用方处理）。
 
     性能：同一天只解析最新一次的快照；解析结果按文件指纹缓存到
-    output/crc_compare/.history_cache.pkl，文件未变化时直接命中（秒开）。
+    output/crc_compare/.history_cache.json，文件未变化时直接命中（秒开）。
     """
     try:
         import pandas as pd
@@ -106,20 +137,16 @@ def scan_history(output_base, use_cache=True):
     if not files:
         return None
     fingerprint = _fingerprint(files)
-    cache_file = base / ".history_cache.pkl"
+    cache_file = base / _CACHE_NAME
 
     # 1) 命中缓存直接返回
     if use_cache:
-        try:
-            cached = pd.read_pickle(str(cache_file))
-            if (isinstance(cached, dict)
-                    and cached.get("version") == _CACHE_VERSION
-                    and cached.get("fingerprint") == fingerprint):
-                df = cached.get("df")
-                if df is not None and not df.empty:
-                    return df
-        except Exception:
-            pass
+        cached = _read_cache(cache_file)
+        if (isinstance(cached, dict)
+                and cached.get("fingerprint") == [list(x) for x in fingerprint]):
+            df = _df_from_cache(cached)
+            if df is not None and not df.empty:
+                return df
 
     # 2) 未命中：解析（每天只读最新一份）
     frames = []
@@ -161,10 +188,15 @@ def scan_history(output_base, use_cache=True):
     # 3) 写缓存（失败不影响主流程）
     if use_cache:
         try:
-            pd.to_pickle({"version": _CACHE_VERSION, "fingerprint": fingerprint, "df": all_df},
-                         str(cache_file))
-        except Exception:
-            pass
+            payload = {"version": _CACHE_VERSION,
+                       "fingerprint": [list(x) for x in fingerprint],
+                       "records": all_df.reindex(columns=_COLUMNS)
+                       .values.tolist()}
+            atomic_write_text(cache_file,
+                              json.dumps(payload, ensure_ascii=False),
+                              encoding="utf-8")
+        except Exception as exc:
+            logger.warning("CRC 历史缓存写入失败（不影响本次结果）：%s", exc)
     return all_df
 
 
