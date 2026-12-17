@@ -13,6 +13,7 @@ from typing import List, Optional
 
 from core.errors import CredentialError, DependencyMissing
 from core.result_writer import app_data_dir
+from core.textio import atomic_write_text, load_json_adaptive
 
 STORE_FILE = "credentials.enc"
 KEY_FILE = "vault.key"
@@ -117,8 +118,7 @@ def _load_raw():
     if not path.exists():
         return {"version": 1, "cipher": "dpapi", "items": []}
     try:
-        with open(str(path), "r", encoding="utf-8") as f:
-            raw = json.load(f)
+        raw = load_json_adaptive(path)
         if not isinstance(raw, dict) or not isinstance(raw.get("items", []), list):
             raise ValueError("凭证库结构不是预期的 dict/items 列表")
         return raw
@@ -129,8 +129,10 @@ def _load_raw():
 
 
 def _save_raw(raw):
-    with open(str(_store_path()), "w", encoding="utf-8") as f:
-        json.dump(raw, f, ensure_ascii=False, indent=2)
+    # 原子写：断电/崩溃不把凭证库写成半截 JSON（写坏=全部凭证丢失）
+    atomic_write_text(_store_path(),
+                      json.dumps(raw, ensure_ascii=False, indent=2),
+                      encoding="utf-8")
 
 
 def list_credentials():

@@ -106,7 +106,7 @@ class IpCalcTool(BaseTool):
 
         out = ctx.output_dir / "result.txt"
         try:
-            with open(str(out), "w", encoding="utf-8") as f:
+            with open(str(out), "w", encoding="utf-8-sig", newline="\r\n") as f:  # BOM+CRLF：记事本/Excel 打开中文不乱码
                 for r in rows:
                     f.write("\t".join(str(c) for c in r) + "\n")
         except Exception as e:

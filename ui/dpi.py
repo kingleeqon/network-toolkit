@@ -168,13 +168,39 @@ def verify_scaling(root, tolerance=SCALING_TOLERANCE):
         return dpi, int(round(dpi / DEFAULT_DPI * 100)), got, False
 
 
-def configure_fonts(root, family="Microsoft YaHei UI", size=9):
+# 中文字体回退链：Microsoft YaHei UI 是 Win8+ 才有，Win7 只有
+# Microsoft YaHei；精简版系统可能两者都没有，再退宋体/黑体。
+# 写死不存在的字体族时 Tk 的替换结果不可控（可能落到无中文的字），
+# 这是“某台机器 UI 中文乱码/方块”的常见根源，必须先探测再选。
+SANS_CANDIDATES = ("Microsoft YaHei UI", "Microsoft YaHei", "DengXian",
+                   "SimSun", "SimHei", "Noto Sans CJK SC", "WenQuanYi Micro Hei")
+MONO_CANDIDATES = ("Consolas", "Courier New", "SimSun")
+
+
+def pick_font_family(available, candidates):
+    """从系统已装字体里按候选顺序选第一个（大小写不敏感），都没有返回 None。"""
+    have = {str(f).casefold(): f for f in (available or [])}
+    for cand in candidates:
+        if cand.casefold() in have:
+            return have[cand.casefold()]
+    return None
+
+
+def configure_fonts(root, family=None, size=9):
     """统一中文字体，避免各处控件落回系统默认的点阵宋体。
 
     注意用 point size 而非 pixel size，point 会随 DPI 缩放，
     这正是高分屏下让文字变大并保持锐利的正确方式。
+    返回实际选中的 (sans, mono)，供诊断/日志。
     """
     import tkinter.font as tkfont
+    try:
+        available = tkfont.families(root)
+    except Exception:
+        available = []
+    sans = family or pick_font_family(available, SANS_CANDIDATES) \
+        or "Microsoft YaHei UI"
+    mono = pick_font_family(available, MONO_CANDIDATES) or "Consolas"
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkFixedFont",
                  "TkHeadingFont", "TkCaptionFont", "TkSmallCaptionFont",
                  "TkIconFont", "TkTooltipFont"):
@@ -184,9 +210,9 @@ def configure_fonts(root, family="Microsoft YaHei UI", size=9):
             continue
         try:
             if name == "TkFixedFont":
-                f.configure(family="Consolas", size=size)
+                f.configure(family=mono, size=size)
             else:
-                f.configure(family=family, size=size)
+                f.configure(family=sans, size=size)
         except Exception:
             pass
 
@@ -199,6 +225,7 @@ def configure_fonts(root, family="Microsoft YaHei UI", size=9):
         root.option_add("*Treeview.Heading.Font", tkfont.nametofont("TkHeadingFont"))
     except Exception:
         pass
+    return sans, mono
 
 
 def describe(root):

@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Tuple
 
+from core.textio import load_json_adaptive
 from core.tool_base import BaseTool
 
 logger = logging.getLogger(__name__)
@@ -32,7 +33,7 @@ def _load_allowlist(tools_dir):
     if not path.exists():
         return set(), "工具白名单缺失：%s" % path
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = load_json_adaptive(path)  # 白名单可能被记事本 GBK 保存
         mods = data.get("modules") or []
         if not isinstance(mods, list):
             return set(), "工具白名单 modules 必须是数组"

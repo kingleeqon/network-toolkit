@@ -315,13 +315,8 @@ class SystemPingEngine(BasePingEngine):
             except OSError as exc:
                 raise DependencyMissing("系统 ping 执行失败：%s" % exc)
 
-            text = ""
-            for enc in ("utf-8", "gbk", "latin-1"):
-                try:
-                    text = out.decode(enc)
-                    break
-                except UnicodeDecodeError:
-                    continue
+            from core.textio import decode_bytes
+            text = decode_bytes(out)
             whole_text.append(text)
             for m in _RE_RTT.finditer(text):
                 seq += 1

@@ -24,6 +24,7 @@ import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from core.textio import atomic_write_text, load_json_adaptive
 from core.exit_codes import (CLI_PARTIAL, PIPE_BACKUP_FAIL, PIPE_BAD_CONFIG,
                              PIPE_COLLECT_FAIL, PIPE_COMPARE_FAIL,
                              PIPE_DATE_DIR_LACK)
@@ -100,8 +101,8 @@ class SchedulerManager(object):
     # ---------- 存储 ----------
     def _read(self):
         try:
-            with open(str(self.store_path), "r", encoding="utf-8") as f:
-                return json.load(f) or {}
+            # 容忍记事本 GBK 保存的配置；结构校验在 _read_validated 做
+            return load_json_adaptive(self.store_path) or {}
         except FileNotFoundError:
             return {}
         except Exception as exc:
@@ -287,6 +288,7 @@ class SchedulerManager(object):
 
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"  # 子进程 stdin 参数/文件系统一律 UTF-8，不吃 GBK 代码页
         run_at = datetime.now().strftime("%H:%M")
 
         def worker():

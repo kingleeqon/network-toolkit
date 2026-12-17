@@ -116,13 +116,8 @@ def ping_once(ip, timeout_ms=600, ttl=255):
         out, _ = proc.communicate()
     except OSError as exc:
         return False, None, None, "ping 执行失败：%s" % exc
-    text = ""
-    for enc in ("utf-8", "gbk", "latin-1"):
-        try:
-            text = out.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
+    from core.textio import decode_bytes
+    text = decode_bytes(out)
     m = _RE_RTT.search(text)
     t = _RE_TTL.search(text)
     rtt = float(m.group(1)) if m else None

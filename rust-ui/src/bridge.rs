@@ -25,6 +25,7 @@ pub fn load_manifest(python_path: &str, app_dir: &str) -> Result<Manifest, Strin
     let mut cmd = Command::new(python_path);
 
     cmd.env("PYTHONIOENCODING", "utf-8"); // Windows 默认 GBK 会毁掉协议 UTF-8
+    cmd.env("PYTHONUTF8", "1");
     let output = cmd
         .arg("-u")
         .arg(std::path::Path::new(app_dir).join("main.py"))

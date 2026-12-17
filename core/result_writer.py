@@ -7,6 +7,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from core.textio import atomic_write_text, escape_spreadsheet_row
+
 
 def create_task_dirs(base_dir, tool_id, task_id):
     """output/{tool_id}/{YYYYMMDD-HHMMSS}_{task_id前8位}/，并创建 raw 子目录。"""
@@ -18,8 +20,8 @@ def create_task_dirs(base_dir, tool_id, task_id):
 
 def write_summary(task_dir, summary):
     path = Path(task_dir) / "summary.json"
-    with open(str(path), "w", encoding="utf-8") as f:
-        json.dump(summary, f, ensure_ascii=False, indent=2)
+    atomic_write_text(path, json.dumps(summary, ensure_ascii=False, indent=2),
+                      encoding="utf-8")
     return path
 
 
@@ -36,9 +38,10 @@ def write_rows(task_dir, columns, rows, statuses=None):
             status = statuses[i] or ""
         items.append({"row": list(row), "status": str(status)})
     path = Path(task_dir) / "result.json"
-    with open(str(path), "w", encoding="utf-8") as f:
-        json.dump({"columns": list(columns or []), "items": items},
-                  f, ensure_ascii=False, indent=2)
+    atomic_write_text(path, json.dumps({"columns": list(columns or []),
+                                        "items": items},
+                                       ensure_ascii=False, indent=2),
+                      encoding="utf-8")
     return path
 
 
@@ -76,18 +79,18 @@ def export_rows(rows, columns, target_path):
             ws = wb.active
             ws.title = "结果"
             if columns:
-                ws.append(list(columns))
+                ws.append(escape_spreadsheet_row(list(columns)))
             for row in rows:
-                ws.append(list(row))
+                ws.append(escape_spreadsheet_row(list(row)))
             wb.save(str(target))
             return str(target)
 
     with open(str(target), "w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
         if columns:
-            writer.writerow(list(columns))
+            writer.writerow(escape_spreadsheet_row(list(columns)))
         for row in rows:
-            writer.writerow(list(row))
+            writer.writerow(escape_spreadsheet_row(list(row)))
     return str(target)
 
 

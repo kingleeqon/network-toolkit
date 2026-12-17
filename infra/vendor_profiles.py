@@ -5,7 +5,12 @@ driver: netmiko | paramiko；netmiko 需同时提供 netmiko_device_type。
 新增厂商原则上只改 vendor_profiles.json，不改代码。
 """
 import json
+import logging
 from pathlib import Path
+
+from core.textio import load_json_adaptive
+
+logger = logging.getLogger(__name__)
 from typing import Dict, Optional
 
 DEFAULT_PROFILE = {
@@ -25,10 +30,16 @@ def _load():
     if _PROFILES is not None:
         return _PROFILES
     try:
-        with open(str(_PROFILES_PATH), "r", encoding="utf-8") as f:
-            _PROFILES = json.load(f)
-    except Exception:
-        _PROFILES = {}
+        data = load_json_adaptive(_PROFILES_PATH)
+        if not isinstance(data, dict) or not isinstance(data.get("vendors"), dict):
+            raise ValueError("vendor_profiles.json 结构应为 {vendors: {...}}")
+        _PROFILES = data
+    except Exception as exc:
+        # 不再静默变 {}：整表失效时所有厂商变“不支持”且无从排查，
+        # 至少日志里留一句明确原因（F14）
+        logger.error("厂商配置加载失败（%s），全部厂商将按未收录处理：%s",
+                     _PROFILES_PATH, exc)
+        _PROFILES = {"vendors": {}, "_load_error": str(exc)}
     return _PROFILES
 
 

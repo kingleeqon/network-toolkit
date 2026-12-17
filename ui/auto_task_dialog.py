@@ -359,6 +359,7 @@ class AutoTaskDialog(object):
         """没有内置调度器时，退回直接起子进程。"""
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
         cmd = [sys.executable, "-u", str(SCRIPTS / "daily_crc.py"),
                "--config", str(path), "--force"]
 
@@ -368,7 +369,7 @@ class AutoTaskDialog(object):
                     cmd, cwd=str(BASE_DIR), env=env,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     encoding="utf-8", errors="replace", bufsize=1,
-                    creationflags=0x08000000)          # CREATE_NO_WINDOW
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 for line in self._proc.stdout:
                     self._q.put(line.rstrip())
                 self._proc.wait()

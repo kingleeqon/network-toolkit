@@ -40,9 +40,11 @@ fn install_cjk_font(ctx: &egui::Context) {
         return; // 字体只需装一次；每帧 set_fonts 会清字体缓存
     }
     let candidates = [
-        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/msyh.ttc",   // 微软雅黑 Win7+
         "C:/Windows/Fonts/msyhbd.ttc",
-        "C:/Windows/Fonts/simsun.ttc",
+        "C:/Windows/Fonts/simsun.ttc", // 宋体（老系统/精简版兜底）
+        "C:/Windows/Fonts/simhei.ttf", // 黑体
+        "C:/Windows/Fonts/deng.ttf",   // 等线 Win10+
         // Linux 预览/开发环境（Noto CJK）
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
@@ -67,6 +69,11 @@ fn install_cjk_font(ctx: &egui::Context) {
                 .insert(0, "cjk".to_string());
             break;
         }
+    }
+    if !fonts.font_data.contains_key("cjk") {
+        // egui 默认字体不含中文：一个候选都读不到时界面中文全是方块，
+        // 不能静默——stderr 至少留一句，现场排查先看这里
+        eprintln!("[network-toolkit] 未找到系统 CJK 字体，中文将显示为方块；                   请确认 C:/Windows/Fonts 下有 msyh.ttc 或 simsun.ttc");
     }
     ctx.set_fonts(fonts);
 }

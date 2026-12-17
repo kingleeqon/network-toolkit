@@ -11,6 +11,8 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from core.textio import atomic_write_text, load_json_adaptive
+
 logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -22,14 +24,19 @@ def _daily_config_path() -> Path:
 def _load_daily() -> Dict[str, Any]:
     p = _daily_config_path()
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except Exception:
+        data = load_json_adaptive(p)  # 容忍记事本 GBK 保存
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except Exception as exc:
+        logger.error("daily_config.json 读取失败，按空配置处理：%s", exc)
         return {}
 
 
 def _save_daily(cfg: Dict[str, Any]) -> None:
-    _daily_config_path().write_text(
-        json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(_daily_config_path(),
+                      json.dumps(cfg, ensure_ascii=False, indent=2) + "\n",
+                      encoding="utf-8")
 
 
 def _scheduler():

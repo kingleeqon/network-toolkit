@@ -104,18 +104,22 @@ def _setup_logging(cli_mode=False):
 
 
 def _force_utf8_stdout():
-    """我把 stdout 摁成 UTF-8，给协议线再加一道保险。
+    """把 stdin/stdout/stderr 摁成 UTF-8，给协议线再加一道保险。
 
-    Windows 上管道 stdout 默认按 locale 走 GBK，JSON 里的中文出去就成了 GBK 字节，
-    Rust 用 UTF-8 读出来全是方块怪字。协议行本身 encode_line 已经做了 ensure_ascii
-    转义，这里再兜一层，防的是别的 print 没走 encode_line 漏出去。
+    Windows 上管道默认按 locale 走 GBK：stdout 中文出去是 GBK 字节，
+    Rust 用 UTF-8 读全是方块；stdin 更阴险——Rust 写 UTF-8 参数 JSON，
+    Python 按 GBK 解，中文路径/密码直接变乱码甚至解码报错，
+    而且只在没设 PYTHONUTF8 的入口（手动 --cli、旧调度）才发作。
+    协议行本身 ensure_ascii 转义，这里兜住 print/日志/参数三条线。
+    errors=replace：控制台实在编码不了的字也不能把进程打崩。
     """
-    try:
-        reconfigure = getattr(sys.stdout, "reconfigure", None)
-        if reconfigure is not None:
-            reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        try:
+            reconfigure = getattr(stream, "reconfigure", None)
+            if reconfigure is not None:
+                reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
 
 def list_tools(as_json=False):
@@ -488,6 +492,10 @@ def _read_params_stdin(stream=None):
     """
     stream = stream if stream is not None else sys.stdin
     line = stream.readline()
+    if isinstance(line, bytes):
+        # 调用方给了二进制流：参数 JSON 约定 UTF-8，GBK 兜底兼容手工管道
+        from core.textio import decode_bytes
+        line = decode_bytes(line)
     if not line or not line.strip():
         return {}
     return _parse_params_line(line.strip())
@@ -508,6 +516,8 @@ def main():
 
     # 统一在入口配日志：GUI 路径原先没有文件 handler，双击启动时日志全丢；
     # --cli 子进程走 cli_mode，不再和主程序抢 logs/app.log（跨天轮转冲突）
+    if args.cli or args.bridge or args.list_tools_json or args.bridge_action:
+        _force_utf8_stdout()  # 子进程/管道模式：三条标准流一律 UTF-8，不吃 GBK 代码页
     _setup_logging(cli_mode=bool(args.cli or args.bridge or args.list_tools_json or args.bridge_action))
 
     if args.list_tools:

@@ -12,6 +12,7 @@ import ipaddress
 import re
 from pathlib import Path
 
+from core.textio import escape_spreadsheet_row
 from core.errors import ConfigError
 from core.tool_base import BaseTool, ParamSpec
 from infra.ini_utils import (
@@ -176,8 +177,8 @@ class SessionRenameTool(BaseTool):
         try:
             with open(str(out), "w", encoding="utf-8-sig", newline="") as f:
                 w = csv.writer(f)
-                w.writerow(self.result_columns)
-                w.writerows(results)
+                w.writerow(escape_spreadsheet_row(self.result_columns))
+                w.writerows([escape_spreadsheet_row(r) for r in results])
         except Exception as e:
             ctx.log("result.csv 写入失败：%s" % e, level="ERROR")
 
