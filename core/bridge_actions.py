@@ -11,6 +11,8 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from core.textio import atomic_write_text, load_json_adaptive
+
 logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -22,14 +24,19 @@ def _daily_config_path() -> Path:
 def _load_daily() -> Dict[str, Any]:
     p = _daily_config_path()
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except Exception:
+        data = load_json_adaptive(p)  # 容忍记事本 GBK 保存
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except Exception as exc:
+        logger.error("daily_config.json 读取失败，按空配置处理：%s", exc)
         return {}
 
 
 def _save_daily(cfg: Dict[str, Any]) -> None:
-    _daily_config_path().write_text(
-        json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(_daily_config_path(),
+                      json.dumps(cfg, ensure_ascii=False, indent=2) + "\n",
+                      encoding="utf-8")
 
 
 def _scheduler():
@@ -56,18 +63,10 @@ def _schedule_data() -> Dict[str, Any]:
 
 
 def _credential_data() -> Dict[str, Any]:
-    from infra.credential_store import get_credential, list_credentials
-    items = []
-    for name in list_credentials():
-        c = get_credential(name) or None
-        items.append({
-            "name": name,
-            "username": getattr(c, "username", "") if c else "",
-            "enable": getattr(c, "enable", "") if c else "",
-            "auth_type": getattr(c, "auth_type", "password") if c else "password",
-            "has_secret": bool(c and getattr(c, "secret", "")),
-        })
-    return {"items": items}
+    # 只回元信息：secret/enable 明文绝不进 bridge JSON（以前 enable 明文回传）
+    from infra.credential_store import encryption_status, list_credential_meta
+    return {"items": list_credential_meta(),
+            "encryption": encryption_status()}
 
 
 def _parse_kv(text: str) -> Dict[str, str]:
@@ -167,14 +166,18 @@ def _self_check_report() -> str:
 
     lines.append("")
     lines.append("=== 依赖 ===")
+    # 与 README/requirements 口径一致：依赖全部可选、缺失降级（F16）。
+    # pandas/openpyxl/matplotlib 缺失影响 CRC 类工具与 Excel 导出，
+    # 标“建议”而非“必需”；numpy 是 pandas 的传递依赖，不单独要求；
+    # requests 全仓未使用，已移除。
     need = [
-        ("pandas", True), ("openpyxl", True), ("matplotlib", True),
-        ("numpy", True), ("pythonping", False), ("requests", False),
+        ("pandas", False), ("openpyxl", False), ("matplotlib", False),
+        ("netmiko", False), ("paramiko", False), ("pythonping", False),
     ]
     missing = []
     for name, required in need:
         ok, info = _module_status(name)
-        mark = "OK" if ok else ("缺失" if required else "未装（可选）")
+        mark = "OK" if ok else "未装（可选，相关功能降级）"
         lines.append("%-12s %-4s %s" % (name, mark, info))
         if not ok and required:
             missing.append(name)
@@ -208,10 +211,10 @@ def _self_check_report() -> str:
     lines.append("")
     lines.append("=== 结论 ===")
     if missing:
-        lines.append("缺少必需依赖：%s" % "、".join(missing))
-        lines.append("处理：在该 Python 下执行  pip install -r requirements.txt")
-    else:
-        lines.append("必需依赖齐全。")
+        lines.append("缺少依赖：%s" % "、".join(missing))
+    lines.append("依赖均为可选：装齐运行依赖执行 "
+                 "pip install -r requirements.txt；"
+                 "可选增强见 requirements-optional.txt")
     if not ok:
         lines.append("系统 ping 不可用：检查 PATH、安全软件是否拦截 ICMP。")
     if not missing and ok:
@@ -255,7 +258,32 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
             enabled = params.get("enabled")
             if enabled is not None:
                 enabled = str(enabled).lower() in ("1", "true", "yes", "on")
-            item = sm.set_schedule(key, at=at, enabled=enabled)
+            # F7：Rust 同步当前工具表单参数（params_json），与 Python UI
+            # 的 _sync_sched_params 对齐；归一化+校验后才落快照
+            sched_params = None
+            raw_json = params.get("params_json")
+            if raw_json:
+                try:
+                    parsed = json.loads(raw_json) if isinstance(
+                        raw_json, str) else raw_json
+                except Exception:
+                    return {"ok": False, "error": "params_json 不是合法 JSON"}
+                if not isinstance(parsed, dict):
+                    return {"ok": False, "error": "params_json 应为对象"}
+                from core.registry import Registry
+                reg = Registry(BASE_DIR / "tools")
+                reg.discover()
+                tool = reg.get(key)
+                if tool is not None:
+                    from core.params import normalize_params
+                    sched_params, errors = normalize_params(tool, parsed)
+                    if errors:
+                        return {"ok": False,
+                                "error": "参数有误：%s" % "；".join(errors)}
+                else:
+                    sched_params = parsed
+            item = sm.set_schedule(key, at=at, enabled=enabled,
+                                   params=sched_params)
             return {"ok": True, "data": item}
 
         if action == "schedule_remove":
@@ -272,14 +300,42 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
             return {"ok": True, "data": _credential_data()}
 
         if action == "credential_set":
-            from infra.credential_store import set_credential
+            from infra.credential_store import get_credential, set_credential
+            name = str(params.get("name", "")).strip()
+            if not name:
+                return {"ok": False, "error": "凭证名称不能为空"}
+            existing = get_credential(name)
+            secret = str(params.get("secret", "") or "")
+            enable = str(params.get("enable", "") or "")
+            clear_enable = str(params.get("clear_enable", "")).lower() in (
+                "1", "true", "yes", "on")
+            # 编辑已有凭证时 secret/enable 留空 = 保留原值（界面不回显明文，
+            # 用户只改用户名时不能把密码清掉）；要清 enable 必须显式 clear_enable
+            if existing is not None:
+                if not secret:
+                    secret = existing.secret
+                if clear_enable:
+                    enable = ""
+                elif not enable:
+                    enable = existing.enable
+            if not secret:
+                return {"ok": False, "error": "新凭证密码不能为空"}
+            username = params.get("username")
+            if username is None:
+                username = existing.username if existing else ""
+            auth_type = params.get("auth_type")
+            if auth_type is None:
+                auth_type = existing.auth_type if existing else "password"
+            remark = params.get("remark")
+            if remark is None:
+                remark = existing.remark if existing else ""
             set_credential(
-                str(params.get("name", "")),
-                str(params.get("username", "")),
-                str(params.get("secret", "")),
-                enable=str(params.get("enable", "")),
-                auth_type=str(params.get("auth_type", "password")),
-                remark=str(params.get("remark", "")),
+                name,
+                str(username),
+                secret,
+                enable=enable,
+                auth_type=str(auth_type),
+                remark=str(remark),
             )
             return {"ok": True, "data": {}}
 
@@ -290,6 +346,11 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
 
         if action == "history_list":
             tool_id = str(params.get("tool_id", ""))
+            # 与 history_load 同等路径校验：tool_id 只许工具 id 字符集，
+            # 防 ../ 穿目录列任意位置（U5）
+            import re as _re
+            if tool_id and not _re.fullmatch(r"[A-Za-z0-9_-]+", tool_id):
+                return {"ok": False, "error": "非法 tool_id"}
             out_base = BASE_DIR / "output"
             items = []
             if tool_id:
@@ -309,7 +370,9 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
                         except Exception:
                             pass
                     items.append(entry)
-            return {"ok": True, "data": {"items": items[:100]}}
+            return {"ok": True, "data": {"items": items[:100],
+                                         "total": len(items),
+                                         "truncated": len(items) > 100}}
 
         if action == "history_load":
             # 路径是 Rust 传来的，我卡死只能读 output 下的 result.json，防它穿目录

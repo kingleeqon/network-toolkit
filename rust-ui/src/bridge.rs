@@ -4,7 +4,8 @@
 use crate::model::{parse_line, Manifest, RawMessage};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc::{self, Receiver, Sender}, Arc};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -24,18 +25,55 @@ pub fn load_manifest(python_path: &str, app_dir: &str) -> Result<Manifest, Strin
     let mut cmd = Command::new(python_path);
 
     cmd.env("PYTHONIOENCODING", "utf-8"); // Windows 默认 GBK 会毁掉协议 UTF-8
-    let output = cmd
+    cmd.env("PYTHONUTF8", "1");
+    // U4：同步等清单必须有超时，Python 环境坏时不能把界面卡死；
+    // stderr 落文件，失败时把尾巴带进错误信息（以前丢弃，只剩退出码）
+    let err_path = stderr_log_path(app_dir, "manifest");
+    let err_stdio = match err_path.as_ref().and_then(|p| std::fs::File::create(p).ok()) {
+        Some(f) => Stdio::from(f),
+        None => Stdio::null(),
+    };
+    let mut child = cmd
         .arg("-u")
         .arg(std::path::Path::new(app_dir).join("main.py"))
         .arg("--list-tools-json")
         .current_dir(app_dir)
-        .stderr(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(err_stdio)
+        .spawn()
         .map_err(|e| format!("无法执行清单导出: {}", e))?;
-    if !output.status.success() {
-        return Err(format!("清单导出退出码: {:?}", output.status.code()));
+    // stdout 用线程读：清单 JSON 超过管道缓冲时子进程会写阻塞，
+    // 主线程光轮询 try_wait 会假死到超时
+    let stdout_thread = child.stdout.take().map(|mut out| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            let _ = out.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("清单导出超时（30 秒），已终止子进程；                                请检查 Python 环境".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("清单导出等待失败: {}", e)),
+        }
+    };
+    let stdout_buf = stdout_thread
+        .and_then(|t| t.join().ok()).unwrap_or_default();
+    if !status.success() {
+        let tail = err_path.as_ref().map(|p| tail_of(p, 2048)).unwrap_or_default();
+        return Err(format!("清单导出退出码: {:?} {}", status.code(), tail.trim()));
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = String::from_utf8_lossy(&stdout_buf);
     serde_json::from_str::<Manifest>(text.trim()).map_err(|e| format!("清单 JSON 解析失败: {}", e))
 }
 
@@ -59,6 +97,7 @@ pub enum BridgeEvent {
 fn stderr_log_path(app_dir: &str, tag: &str) -> Option<std::path::PathBuf> {
     let dir = std::path::Path::new(app_dir).join("output").join("_ui");
     std::fs::create_dir_all(&dir).ok()?;
+    prune_stderr_logs(&dir);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -68,6 +107,31 @@ fn stderr_log_path(app_dir: &str, tag: &str) -> Option<std::path::PathBuf> {
         .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
         .collect();
     Some(dir.join(format!("stderr_{}_{}.log", safe, stamp)))
+}
+
+/// stderr 日志只增不减会把 output/_ui 堆满（U4）：保留最近 50 个、
+/// 删除 7 天前的。失败静默，不影响主流程。
+fn prune_stderr_logs(dir: &std::path::Path) {
+    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.starts_with("stderr_") && name.ends_with(".log") {
+                let mtime = e.metadata().and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                files.push((mtime, p));
+            }
+        }
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    let cutoff = std::time::SystemTime::now()
+        - std::time::Duration::from_secs(7 * 24 * 3600);
+    for (i, (mtime, p)) in files.into_iter().enumerate() {
+        if i >= 50 || mtime < cutoff {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 /// 读文件尾部（最多 max_bytes），给界面显示异常栈最后一段。
@@ -89,6 +153,7 @@ fn spawn_stdout_reader(
     stdout: std::process::ChildStdout,
     tx: Sender<BridgeEvent>,
     stderr_path: Option<std::path::PathBuf>,
+    exited: Arc<AtomicBool>,
 ) {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -106,6 +171,8 @@ fn spawn_stdout_reader(
             }
         }
         let code = child.wait().map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
+        // 标记已退出：取消强杀/Drop 兜底靠它避免误杀被复用的 pid
+        exited.store(true, Ordering::SeqCst);
         // 退出先把 stderr 尾巴递上去，再报退出码：界面收到时异常栈已经在日志里了
         if let Some(p) = stderr_path.as_ref() {
             let tail = tail_of(p, 8192);
@@ -125,7 +192,8 @@ pub fn call_action(
     action: &str,
     params: &[(String, String)],
 ) -> Result<serde_json::Value, String> {
-    let rx = run_action(python_path, app_dir, action, params)?;
+    let handle = run_action(python_path, app_dir, action, params)?;
+    let rx = &handle.rx;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut result: Option<serde_json::Value> = None;
     while std::time::Instant::now() < deadline {
@@ -147,25 +215,48 @@ pub fn call_action(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+    if result.is_none() && !handle.exited.load(Ordering::SeqCst) {
+        // U4：超时必须杀子进程。以前超时后进程继续跑，credential_set
+        // 可能在界面报失败之后才生效，语义不可信
+        kill_process_tree(handle.pid);
+        return Err("操作超时（30 秒），已终止子进程；该操作未确认生效，                    请刷新后核对".to_string());
+    }
     result.ok_or_else(|| "未收到 action_result".to_string())
 }
 
-/// 一次性的桥接命令（比如 deep_scan）：`python main.py --bridge-action <action> k=v ...`
-/// 我返回一个 receiver，调用方在界面帧里非阻塞地抽，抽到 Exited 为止。
+/// 一次性桥接命令的句柄：receiver + pid + 退出标记（超时强杀用）。
+pub struct ActionHandle {
+    pub rx: Receiver<BridgeEvent>,
+    pub pid: u32,
+    pub exited: Arc<AtomicBool>,
+}
+
+/// 参数打包成 stdin 首行 JSON：敏感值（凭证 secret/enable 等）不进进程命令行。
+fn params_stdin_line(params: &[(String, String)]) -> String {
+    let mut map = serde_json::Map::new();
+    for (k, v) in params {
+        map.insert(k.clone(), serde_json::Value::String(v.clone()));
+    }
+    let mut root = serde_json::Map::new();
+    root.insert("cmd".to_string(), serde_json::Value::String("params".to_string()));
+    root.insert("params".to_string(), serde_json::Value::Object(map));
+    serde_json::Value::Object(root).to_string() + "\n"
+}
+
+/// 一次性的桥接命令（比如 deep_scan）：`python main.py --bridge-action <action> --params-stdin`
+/// 参数经 stdin 首行 JSON 传入。我返回一个 receiver，调用方在界面帧里非阻塞地抽。
 pub fn run_action(
     python_path: &str,
     app_dir: &str,
     action: &str,
     params: &[(String, String)],
-) -> Result<Receiver<BridgeEvent>, String> {
+) -> Result<ActionHandle, String> {
     let mut cmd = Command::new(python_path);
     cmd.arg("-u")
         .arg(std::path::Path::new(app_dir).join("main.py"))
         .arg("--bridge-action")
-        .arg(action);
-    for (k, v) in params {
-        cmd.arg(format!("{}={}", k, v));
-    }
+        .arg(action)
+        .arg("--params-stdin");
     cmd.env("PYTHONIOENCODING", "utf-8");
     cmd.env("PYTHONUTF8", "1"); // 3.7+ 直接把文件系统/标准流都按 UTF-8，别再让 GBK 掺和
     let err_path = stderr_log_path(app_dir, action);
@@ -174,26 +265,59 @@ pub fn run_action(
         None => Stdio::null(),
     };
     cmd.current_dir(app_dir)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(err_stdio);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     let mut child = cmd.spawn().map_err(|e| format!("无法启动桥接命令: {}", e))?;
+    if let Some(mut fd) = child.stdin.take() {
+        let _ = fd.write_all(params_stdin_line(params).as_bytes());
+        let _ = fd.flush();
+        // fd 在此 drop 关闭 stdin，Python 读完首行即开始执行
+    }
     let stdout = child.stdout.take().ok_or("桥接命令无 stdout")?;
+    let pid = child.id();
+    let exited = Arc::new(AtomicBool::new(false));
     let (tx, rx): (Sender<BridgeEvent>, Receiver<BridgeEvent>) = mpsc::channel();
-    spawn_stdout_reader(child, stdout, tx, err_path);
-    Ok(rx)
+    spawn_stdout_reader(child, stdout, tx, err_path, exited.clone());
+    Ok(ActionHandle { rx, pid, exited })
+}
+
+/// 强杀子进程树（取消兜底）：Windows 用 taskkill /T 连子孙一起杀
+/// （工具可能再拉 ping 等子进程），非 Windows 用 kill -9。
+/// 只在进程未退出时调用（exited 标记把关），避免误杀复用的 pid。
+fn kill_process_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 /// 一个正在跑的 bridge 会话，我拿这个句柄管它。
 pub struct BridgeSession {
     stdin: Option<ChildStdin>,
     rx: Receiver<BridgeEvent>,
+    pid: u32,
+    exited: Arc<AtomicBool>,
 }
 
 impl BridgeSession {
-    /// 我把 `python <app_dir>/main.py --bridge <tool_id> k=v ...` 拉起来
+    /// 我把 `python <app_dir>/main.py --bridge <tool_id> --params-stdin` 拉起来
+    /// 参数经 stdin 首行 JSON 传入（敏感参数不进命令行），后续行发 cancel。
     /// python_path 是解释器路径（打包时换成便携版 python.exe）
     /// app_dir 就是 main.py 待的那个目录
     pub fn spawn(
@@ -206,10 +330,8 @@ impl BridgeSession {
         cmd.arg("-u") // 无缓冲 stdout，保证逐行即时到达
             .arg(std::path::Path::new(app_dir).join("main.py"))
             .arg("--bridge")
-            .arg(tool_id);
-        for (k, v) in params {
-            cmd.arg(format!("{}={}", k, v));
-        }
+            .arg(tool_id)
+            .arg("--params-stdin");
         cmd.env("PYTHONIOENCODING", "utf-8");
         cmd.env("PYTHONUTF8", "1");
         // stderr 落盘：Windows 上 import 失败、编码炸、ping 子进程起不来，全在这儿留证
@@ -228,11 +350,19 @@ impl BridgeSession {
         let mut child: Child = cmd.spawn().map_err(|e| {
             format!("无法启动 Python 进程({:?}): {}", python_path, e)
         })?;
-        let stdin = child.stdin.take();
+        let mut stdin = child.stdin.take();
+        if let Some(fd) = stdin.as_mut() {
+            // 首行参数 JSON，写完不关 stdin，后续 cancel 还要用
+            fd.write_all(params_stdin_line(params).as_bytes())
+                .map_err(|e| format!("写入 bridge 参数失败: {}", e))?;
+            fd.flush().map_err(|e| e.to_string())?;
+        }
+        let pid = child.id();
         let stdout = child.stdout.take().ok_or("bridge 子进程无 stdout")?;
         let (tx, rx): (Sender<BridgeEvent>, Receiver<BridgeEvent>) = mpsc::channel();
-        spawn_stdout_reader(child, stdout, tx, err_path);
-        Ok(Self { stdin, rx })
+        let exited = Arc::new(AtomicBool::new(false));
+        spawn_stdout_reader(child, stdout, tx, err_path, exited.clone());
+        Ok(Self { stdin, rx, pid, exited })
     }
 
     /// 非阻塞地把当前已经到的事件捞出来。
@@ -242,14 +372,35 @@ impl BridgeSession {
         out
     }
 
-    /// 给子进程下发一条取消指令。
+    /// 给子进程下发取消指令，并起一个强杀兜底：
+    /// 5 秒后子进程还没退出（工具没检查 cancel_event、卡在连接等），
+    /// 直接杀进程树，不让用户只能杀整个程序（S16）。
     pub fn cancel(&mut self) -> Result<(), String> {
-        if let Some(fd) = self.stdin.as_mut() {
+        let sent = if let Some(fd) = self.stdin.as_mut() {
             fd.write_all(b"{\"cmd\":\"cancel\"}\n").map_err(|e| e.to_string())?;
             fd.flush().map_err(|e| e.to_string())?;
             Ok(())
         } else {
             Err("stdin 不可用".into())
+        };
+        let pid = self.pid;
+        let exited = self.exited.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            if !exited.load(Ordering::SeqCst) {
+                kill_process_tree(pid);
+            }
+        });
+        sent
+    }
+}
+
+impl Drop for BridgeSession {
+    /// 会话被丢弃时若子进程还在跑（关窗口/切工具），杀掉它，
+    /// 不留后台孤儿进程继续写文件/连设备。
+    fn drop(&mut self) {
+        if !self.exited.load(Ordering::SeqCst) {
+            kill_process_tree(self.pid);
         }
     }
 }
@@ -257,6 +408,19 @@ impl BridgeSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn params_stdin_line_is_json_with_params() {
+        let params = vec![
+            ("name".to_string(), "default".to_string()),
+            ("secret".to_string(), "fake-secret".to_string()),
+        ];
+        let line = params_stdin_line(&params);
+        let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v["cmd"], "params");
+        assert_eq!(v["params"]["name"], "default");
+        assert_eq!(v["params"]["secret"], "fake-secret");
+    }
 
     #[test]
     fn cancel_command_is_valid_json() {

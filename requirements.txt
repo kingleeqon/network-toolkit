@@ -1,17 +1,23 @@
-# 目标环境：Python 3.8.10
+# 目标环境：Windows + Python 3.8.10（不要升级 Python）
 # 版本上限为 3.8 兼容性保守值，实测校准后请写死小版本（见 PRD 15.6.8）
+#
+# 依赖分三档（F16）：
+#   requirements.txt          运行依赖（装齐后全部工具可用）
+#   requirements-optional.txt 可选增强（缺了对应功能降级，不影响启动）
+#   requirements-dev.txt      开发/测试依赖（现场部署不用装）
+# 程序本身对每个第三方包都做了缺失降级：没装也能启动界面，
+# 用到时提示缺哪个包。
 
 paramiko>=3.0,<4.0        # SSH 通道 B
 netmiko>=4.1,<5.0         # SSH 通道 A（netmiko 5.x 要求 Python>=3.9，禁止升级）
-openpyxl>=3.0,<3.2        # xlsx 读写
+openpyxl>=3.0,<3.2        # xlsx 读写（缺失时导出降级 CSV、xlsx 清单不可读）
 xlrd>=2.0,<3.0             # 老式 Excel(.xls) 读取（xlrd 2.x 只支持 xls）
-pandas>=1.5,<2.3          # 数据表处理（离线解析/采集分析类工具；2.3 起要求 Python>=3.9）
-matplotlib>=3.5,<3.9      # 图表生成（CRC 趋势分析走势图/条形图；3.9 起要求 Python>=3.9）
-pywin32>=300,<310         # DPAPI 凭证加密（Windows）
-cryptography>=3.4,<45     # Fernet 降级加密
-pytest>=7.0,<9            # 单测（开发依赖）
+pandas>=1.5,<2.3          # 数据表处理（CRC 对比/趋势；2.3 起要求 Python>=3.9）
+matplotlib>=3.5,<3.9      # 图表生成（CRC 趋势走势图；3.9 起要求 Python>=3.9）
+pywin32>=300,<310; sys_platform == "win32"   # DPAPI 凭证加密（仅 Windows）
+cryptography>=3.4,<45     # Fernet 降级加密（无 DPAPI 时）
 
-# —— 界面层（v0.2 起使用 ttkbootstrap 主题层）——
+# —— 界面层（ttkbootstrap 主题层）——
 # 注意两个版本红线，升级前务必核对：
 #   ttkbootstrap 1.18.0 起要求 Python>=3.9   -> 3.8 只能用 1.17.0
 #   Pillow        11.0.0 起要求 Python>=3.9   -> 3.8 只能用 10.4.x
@@ -19,4 +25,4 @@ pytest>=7.0,<9            # 单测（开发依赖）
 ttkbootstrap==1.17.0      # tkinter 主题层（当代 ttk 控件 + 30 套深浅主题）
 Pillow>=10.4,<11          # ttkbootstrap 唯一运行时依赖，3.8 兼容上限
 
-# PyInstaller 已移除：确认不再打包 exe，改用 .venv + run.bat 部署
+# 部署方式：.venv + python main.py（不再打包 exe）

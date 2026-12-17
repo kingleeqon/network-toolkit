@@ -7,6 +7,15 @@
 from datetime import datetime
 import threading
 
+from core.textio import atomic_write_text
+
+# Windows 保留设备名（不分大小写，带扩展名也保留，如 CON.txt 同样非法）
+_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {
+    "%s%d" % (p, i) for p in ("COM", "LPT") for i in range(1, 10)}
+# 文件名长度上限：Windows 单段 255 字符，但归档全路径还有 260 上限，
+# 设备名截到 100 字符给目录层级留余量
+_MAX_STEM = 100
+
 # Windows 文件名非法字符（设备名里可能出现 SW/1F/CORE 这种）
 BAD_CHARS = ('/', '\\', ':', '*', '?', '"', '<', '>', '|')
 
@@ -19,8 +28,40 @@ def safe_filename(name, fallback="unknown"):
     out = (name or "").strip() or fallback
     for ch in BAD_CHARS:
         out = out.replace(ch, "_")
+    # 控制字符在 Windows 文件名里同样非法
+    out = "".join("_" if ord(c) < 32 else c for c in out)
     # Windows 不允许以点或空格结尾
-    return out.strip(" .") or fallback
+    out = out.strip(" .") or fallback
+    if out.split(".")[0].upper() in _RESERVED:
+        out += "_"
+    if len(out) > _MAX_STEM:
+        out = out[:_MAX_STEM].strip(" .") or fallback
+    return out
+
+
+def unique_device_stems(devices):
+    """整批设备的文件名去重：返回 {id(device): stem}。
+
+    清洗后同名（SW/1 与 SW_1、大小写不同在 Windows 上同名）会互相覆盖
+    归档。冲突的后到者加 _IP 后缀，再冲突加序号；无冲突时与
+    device_stem 完全一致，不改变现有归档命名习惯。
+    """
+    taken = {}
+    out = {}
+    for dev in devices:
+        stem = device_stem(dev)
+        key = stem.casefold()
+        if key in taken:
+            ip = safe_filename(getattr(dev, "ip", "") or "dup")
+            cand = "%s_%s" % (stem, ip)
+            n = 2
+            while cand.casefold() in taken:
+                cand = "%s_%s_%d" % (stem, ip, n)
+                n += 1
+            stem, key = cand, cand.casefold()
+        taken[key] = dev
+        out[id(dev)] = stem
+    return out
 
 
 def device_stem(device):
@@ -35,9 +76,9 @@ def write_text(path, text):
     netmiko 把行尾归一成 \\n、paramiko 原始是 \\r\\n，先统一成 \\n 再翻译成
     CRLF，避免混合来源写出 \\r\\r\\n。
     """
-    text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
-    with open(str(path), "w", encoding="utf-8", newline="\r\n") as f:
-        f.write(text)
+    # 原子写：取消/崩溃不留半截 .log/.cfg 被 CRC 对比当有效数据；
+    # UTF-8 无 BOM，首行厂商标识不被污染（解析端自适应解码）
+    atomic_write_text(path, text or "", encoding="utf-8", newline="\r\n")
 
 
 def record_device_failure(folder, device, reason):
@@ -60,7 +101,7 @@ def record_device_failure(folder, device, reason):
         name = getattr(device, "hostname", "") or ip
         line = "%s - Failed to process %s (%s): %s" % (stamp, name, ip, reason)
         with _ERROR_LOG_LOCK:
-            with open(str(path), "a", encoding="utf-8") as f:
+            with open(str(path), "a", encoding="utf-8", newline="\r\n") as f:
                 f.write(line + "\n")
         return path
     except Exception:

@@ -6,16 +6,22 @@
 """
 import base64
 import json
+import logging
 import os
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
 
 from core.errors import CredentialError, DependencyMissing
 from core.result_writer import app_data_dir
+from core.textio import atomic_write_text, load_json_adaptive
 
 STORE_FILE = "credentials.enc"
 KEY_FILE = "vault.key"
+
+logger = logging.getLogger(__name__)
+_LOCK = threading.RLock()  # 读-改-写串行化，防并发保存互相覆盖
 
 
 @dataclass
@@ -117,8 +123,7 @@ def _load_raw():
     if not path.exists():
         return {"version": 1, "cipher": "dpapi", "items": []}
     try:
-        with open(str(path), "r", encoding="utf-8") as f:
-            raw = json.load(f)
+        raw = load_json_adaptive(path)
         if not isinstance(raw, dict) or not isinstance(raw.get("items", []), list):
             raise ValueError("凭证库结构不是预期的 dict/items 列表")
         return raw
@@ -129,12 +134,55 @@ def _load_raw():
 
 
 def _save_raw(raw):
-    with open(str(_store_path()), "w", encoding="utf-8") as f:
-        json.dump(raw, f, ensure_ascii=False, indent=2)
+    # 原子写：断电/崩溃不把凭证库写成半截 JSON（写坏=全部凭证丢失）
+    atomic_write_text(_store_path(),
+                      json.dumps(raw, ensure_ascii=False, indent=2),
+                      encoding="utf-8")
+
+
+def encryption_status():
+    """当前加密方式与告警：dpapi 最强；fernet 密钥与密文同目录，
+    只能防随手翻看，防不了能读整个目录的人——必须让用户知道（F10）。"""
+    try:
+        import win32crypt  # noqa: F401
+        return {"cipher": "dpapi", "warning": ""}
+    except ImportError:
+        pass
+    try:
+        import cryptography  # noqa: F401
+        return {"cipher": "fernet",
+                "warning": "未检测到 Windows DPAPI，凭证以 Fernet 加密，"
+                           "密钥文件与密文在同一目录，保护强度有限；"
+                           "请勿把整个数据目录拷给他人"}
+    except ImportError:
+        return {"cipher": "none",
+                "warning": "缺少加密依赖（pywin32/cryptography），无法保存凭证"}
 
 
 def list_credentials():
-    return [item.get("name", "") for item in _load_raw().get("items", [])]
+    return [item.get("name", "") for item in _load_raw().get("items", [])
+            if isinstance(item, dict)]
+
+
+def list_credential_meta():
+    """凭证元信息列表（不解密）：名称/用户名/类型/备注 + 是否已设密码/enable。
+
+    界面列表与 bridge credential_list 用这个：secret/enable 明文永远
+    不离开凭证库，更不进 bridge JSON 或界面回显。
+    """
+    out = []
+    for item in _load_raw().get("items", []):
+        if not isinstance(item, dict):
+            continue
+        out.append({
+            "name": item.get("name", ""),
+            "username": item.get("username", ""),
+            "auth_type": item.get("auth_type", "password"),
+            "remark": item.get("remark", ""),
+            "has_secret": bool(item.get("secret_enc")),
+            "has_enable": bool(item.get("enable_enc")),
+        })
+    return out
 
 
 def get_credential(ref):
@@ -143,22 +191,42 @@ def get_credential(ref):
         return None
     raw = _load_raw()
     for item in raw.get("items", []):
-        if item.get("name") != ref:
+        if not isinstance(item, dict) or item.get("name") != ref:
             continue
         secret = _decrypt(item.get("cipher", "dpapi"), item.get("secret_enc", ""))
         enable = _decrypt(item.get("cipher", "dpapi"), item.get("enable_enc", "")) if item.get("enable_enc") else ""
         if secret is None:
             return None
         return Credential(name=ref, username=item.get("username", ""),
-                          secret=secret, enable=enable or "", auth_type=item.get("auth_type", "password"))
+                          secret=secret, enable=enable or "",
+                          auth_type=item.get("auth_type", "password"),
+                          remark=item.get("remark", ""))
     return None
 
 
 def set_credential(name, username, secret, enable="", auth_type="password", remark=""):
+    if not name:
+        raise ValueError("凭证名称不能为空")
+    if str(auth_type or "password").lower() not in ("password", ""):
+        # 密钥认证尚未实现：以前存了 auth_type=key 连接层仍按密码走，
+        # 静默假装支持。明确拒绝，等真正实现再开放（F10）
+        raise ValueError("暂不支持 auth_type=%s（目前仅密码认证）" % auth_type)
+    if not secret:
+        # 空 secret 加密后解密必失败（_decrypt 对空数据抛错），存进去等于
+        # 把凭证写坏；编辑时留空保留原值的逻辑在调用方处理，不到这里
+        raise ValueError("凭证密码不能为空")
     cipher, enc_secret = _encrypt(secret)
     cipher2, enc_enable = _encrypt(enable) if enable else (cipher, "")
+    with _LOCK:
+        return _set_locked(name, username, enc_secret, enc_enable,
+                           auth_type, remark, cipher)
+
+
+def _set_locked(name, username, enc_secret, enc_enable, auth_type, remark,
+                cipher):
     raw = _load_raw()
-    items = [i for i in raw.get("items", []) if i.get("name") != name]
+    items = [i for i in raw.get("items", [])
+             if isinstance(i, dict) and i.get("name") != name]
     items.append({
         "name": name,
         "username": username,
@@ -175,7 +243,9 @@ def set_credential(name, username, secret, enable="", auth_type="password", rema
 
 
 def delete_credential(name):
-    raw = _load_raw()
-    raw["items"] = [i for i in raw.get("items", []) if i.get("name") != name]
-    _save_raw(raw)
+    with _LOCK:
+        raw = _load_raw()
+        raw["items"] = [i for i in raw.get("items", [])
+                        if isinstance(i, dict) and i.get("name") != name]
+        _save_raw(raw)
     return True

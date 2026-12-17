@@ -104,18 +104,22 @@ def _setup_logging(cli_mode=False):
 
 
 def _force_utf8_stdout():
-    """我把 stdout 摁成 UTF-8，给协议线再加一道保险。
+    """把 stdin/stdout/stderr 摁成 UTF-8，给协议线再加一道保险。
 
-    Windows 上管道 stdout 默认按 locale 走 GBK，JSON 里的中文出去就成了 GBK 字节，
-    Rust 用 UTF-8 读出来全是方块怪字。协议行本身 encode_line 已经做了 ensure_ascii
-    转义，这里再兜一层，防的是别的 print 没走 encode_line 漏出去。
+    Windows 上管道默认按 locale 走 GBK：stdout 中文出去是 GBK 字节，
+    Rust 用 UTF-8 读全是方块；stdin 更阴险——Rust 写 UTF-8 参数 JSON，
+    Python 按 GBK 解，中文路径/密码直接变乱码甚至解码报错，
+    而且只在没设 PYTHONUTF8 的入口（手动 --cli、旧调度）才发作。
+    协议行本身 ensure_ascii 转义，这里兜住 print/日志/参数三条线。
+    errors=replace：控制台实在编码不了的字也不能把进程打崩。
     """
-    try:
-        reconfigure = getattr(sys.stdout, "reconfigure", None)
-        if reconfigure is not None:
-            reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        try:
+            reconfigure = getattr(stream, "reconfigure", None)
+            if reconfigure is not None:
+                reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
 
 def list_tools(as_json=False):
@@ -282,6 +286,21 @@ def _launch_gui():
     return 0
 
 
+def _task_timeout_from_env():
+    """可选任务超时（秒）：环境变量 NETWORK_TOOLKIT_TIMEOUT_SEC。
+
+    未设置/非法/<=0 一律返回 None（不限时），长任务不被硬超时误杀。
+    """
+    raw = os.environ.get("NETWORK_TOOLKIT_TIMEOUT_SEC", "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
 def run_cli(tool_id, params):
     """无界面运行指定工具，返回退出码。params 为 dict。"""
     from core.registry import Registry
@@ -295,15 +314,35 @@ def run_cli(tool_id, params):
         print("未找到工具：%s" % tool_id)
         print("可用工具请用 --list-tools 查看")
         return 1
+    from core.params import normalize_params
+    params, errors = normalize_params(tool, params)
+    if errors:
+        for err in errors:
+            print("参数有误：%s" % err)
+        return CLI_FAILED
 
     engine = TaskEngine(output_base=str(BASE_DIR / "output"), app_version=APP_VERSION,
                         operator="cli")
     engine.start(tool, params)
-    deadline = time.time() + 3600
-    while engine.state in ("RUNNING", "CANCELLING") and time.time() < deadline:
+    # 默认不限时（大批量采集超 1 小时正常，以前写死 3600 秒会误杀）；
+    # 需要上限时设环境变量 NETWORK_TOOLKIT_TIMEOUT_SEC，超时先取消等收尾
+    timeout = _task_timeout_from_env()
+    deadline = (time.time() + timeout) if timeout else None
+    grace_deadline = None
+    while engine.state in ("RUNNING", "CANCELLING"):
         engine.poll(lambda msg: _print_msg(msg))
+        now = time.time()
+        if deadline is not None and grace_deadline is None and now >= deadline:
+            print("任务超时（%s 秒），下发取消并等待收尾…" % timeout)
+            engine.cancel()
+            grace_deadline = now + 60
+        if grace_deadline is not None and now >= grace_deadline:
+            print("取消后 60 秒仍未收尾，放弃等待")
+            break
         time.sleep(0.05)
-    engine.poll(lambda msg: _print_msg(msg))
+    for _ in range(10000):  # 收尾排空，别丢最后的消息
+        if engine.poll(lambda msg: _print_msg(msg)) == 0:
+            break
 
     print("\n—— 运行结果 ——")
     print("工具：%s（%s）" % (tool.name, tool.id))
@@ -341,12 +380,19 @@ def run_bridge(tool_id, params):
             "event": "error", "msg": "未找到工具：%s" % tool_id}}
         print(json.dumps(err, ensure_ascii=True), flush=True)
         return CLI_FAILED
+    from core.params import normalize_params
+    params, errors = normalize_params(tool, params)
+    if errors:
+        err = {"type": "__control__", "payload": {
+            "event": "error", "msg": "参数有误：%s" % "；".join(errors)}}
+        print(json.dumps(err, ensure_ascii=True), flush=True)
+        return CLI_FAILED
 
     engine = TaskEngine(output_base=str(BASE_DIR / "output"),
                         app_version=APP_VERSION, operator="bridge")
     engine.start(tool, params)
     runner = BridgeRunner(engine, out=sys.stdout, cancel_fd=sys.stdin)
-    return runner.run()
+    return runner.run(timeout=_task_timeout_from_env())
 
 
 _MANAGE_ACTIONS = {
@@ -419,21 +465,47 @@ def run_bridge_action(action, params):
 
 
 def _parse_cli_params(args):
-    """把 --cli 后的 key=value 参数解析为 dict，并对常见类型做转换。"""
+    """把 --cli 后的 key=value 解析为原始字符串 dict。
+
+    不再猜类型（旧逻辑把文本 "123"/路径 "true" 悄悄改成 int/bool）：
+    类型转换统一由 core.params.normalize_params 按 ParamSpec 做。
+    """
     params = {}
     for item in args:
         if "=" not in item:
             print("忽略无效参数（应为 key=value）：%s" % item)
             continue
         key, _, value = item.partition("=")
-        # 布尔 / 整数自动转换
-        if value.lower() in ("true", "false"):
-            params[key] = value.lower() == "true"
-        elif value.isdigit():
-            params[key] = int(value)
-        else:
-            params[key] = value
+        params[key] = value
     return params
+
+
+def _parse_params_line(line):
+    """解析 stdin 首行参数 JSON：{"cmd":"params","params":{...}} 或裸 dict。"""
+    data = json.loads(line)
+    if isinstance(data, dict) and isinstance(data.get("params"), dict):
+        data = data["params"]
+    if not isinstance(data, dict):
+        raise ValueError("stdin 参数必须是 JSON 对象")
+    return {str(k): v for k, v in data.items()}  # 类型归一化在入口统一做
+
+
+def _read_params_stdin(stream=None):
+    """从 stdin 读一行参数 JSON（--params-stdin）。
+
+    敏感参数（凭证 secret/enable、password 型工具参数）走 stdin 管道，
+    不进进程命令行（同机其他进程可读 argv）。bridge 模式读完首行后，
+    后续行仍是 cancel 指令，同一 stream 继续用。
+    """
+    stream = stream if stream is not None else sys.stdin
+    line = stream.readline()
+    if isinstance(line, bytes):
+        # 调用方给了二进制流：参数 JSON 约定 UTF-8，GBK 兜底兼容手工管道
+        from core.textio import decode_bytes
+        line = decode_bytes(line)
+    if not line or not line.strip():
+        return {}
+    return _parse_params_line(line.strip())
 
 
 def main():
@@ -444,11 +516,15 @@ def main():
     parser.add_argument("--bridge", metavar="TOOL_ID", help="桥接模式：stdout 输出 JSON 消息流（供 Rust UI）")
     parser.add_argument("--list-tools-json", action="store_true", help="以 JSON 输出工具清单（供 Rust UI）")
     parser.add_argument("--bridge-action", metavar="ACTION", help="一次性桥接命令（供 Rust UI）：deep_scan")
+    parser.add_argument("--params-stdin", action="store_true",
+                        help="参数从 stdin 首行 JSON 读取（敏感参数不进命令行）")
     parser.add_argument("cli_args", nargs="*", help="--cli / --bridge / --bridge-action 参数，格式 key=value")
     args = parser.parse_args()
 
     # 统一在入口配日志：GUI 路径原先没有文件 handler，双击启动时日志全丢；
     # --cli 子进程走 cli_mode，不再和主程序抢 logs/app.log（跨天轮转冲突）
+    if args.cli or args.bridge or args.list_tools_json or args.bridge_action:
+        _force_utf8_stdout()  # 子进程/管道模式：三条标准流一律 UTF-8，不吃 GBK 代码页
     _setup_logging(cli_mode=bool(args.cli or args.bridge or args.list_tools_json or args.bridge_action))
 
     if args.list_tools:
@@ -457,15 +533,19 @@ def main():
         return list_tools(as_json=True)
     if args.selftest:
         return selftest()
+    def _params():
+        if args.params_stdin:
+            merged = _read_params_stdin()
+            merged.update(_parse_cli_params(args.cli_args))
+            return merged
+        return _parse_cli_params(args.cli_args)
+
     if args.cli:
-        params = _parse_cli_params(args.cli_args)
-        return run_cli(args.cli, params)
+        return run_cli(args.cli, _params())
     if args.bridge:
-        params = _parse_cli_params(args.cli_args)
-        return run_bridge(args.bridge, params)
+        return run_bridge(args.bridge, _params())
     if args.bridge_action:
-        params = _parse_cli_params(args.cli_args)
-        return run_bridge_action(args.bridge_action, params)
+        return run_bridge_action(args.bridge_action, _params())
 
     return _launch_gui()
 

@@ -4,8 +4,14 @@
 driver: netmiko | paramiko；netmiko 需同时提供 netmiko_device_type。
 新增厂商原则上只改 vendor_profiles.json，不改代码。
 """
+import copy
 import json
+import logging
 from pathlib import Path
+
+from core.textio import load_json_adaptive
+
+logger = logging.getLogger(__name__)
 from typing import Dict, Optional
 
 DEFAULT_PROFILE = {
@@ -25,10 +31,16 @@ def _load():
     if _PROFILES is not None:
         return _PROFILES
     try:
-        with open(str(_PROFILES_PATH), "r", encoding="utf-8") as f:
-            _PROFILES = json.load(f)
-    except Exception:
-        _PROFILES = {}
+        data = load_json_adaptive(_PROFILES_PATH)
+        if not isinstance(data, dict) or not isinstance(data.get("vendors"), dict):
+            raise ValueError("vendor_profiles.json 结构应为 {vendors: {...}}")
+        _PROFILES = data
+    except Exception as exc:
+        # 不再静默变 {}：整表失效时所有厂商变“不支持”且无从排查，
+        # 至少日志里留一句明确原因（F14）
+        logger.error("厂商配置加载失败（%s），全部厂商将按未收录处理：%s",
+                     _PROFILES_PATH, exc)
+        _PROFILES = {"vendors": {}, "_load_error": str(exc)}
     return _PROFILES
 
 
@@ -42,18 +54,24 @@ def get_profile(vendor):
     """按厂商名或别名取配置；未识别返回默认模板（调用方需告警，见 EH-15）。"""
     profiles = _load()
     key = (vendor or "").strip().lower()
+    # 深拷贝：浅拷贝时嵌套 dict/list 与全局配置共享，调用方改一处污染全局
     if not key:
-        return dict(DEFAULT_PROFILE), False
+        return copy.deepcopy(DEFAULT_PROFILE), False
     if key in profiles.get("vendors", {}):
-        return dict(profiles["vendors"][key]), True
+        return copy.deepcopy(profiles["vendors"][key]), True
     for name, cfg in profiles.get("vendors", {}).items():
         if key in [a.lower() for a in cfg.get("aliases", [])]:
-            return dict(cfg), True
-    return dict(DEFAULT_PROFILE), False
+            return copy.deepcopy(cfg), True
+    return copy.deepcopy(DEFAULT_PROFILE), False
 
 
 def all_profiles():
-    return _load().get("vendors", {})
+    return copy.deepcopy(_load().get("vendors", {}))
+
+
+def load_error():
+    """厂商配置加载错误（无错误返回空串），供自检/UI 明确提示。"""
+    return str(_load().get("_load_error") or "")
 
 
 def match_vendor(vendor):

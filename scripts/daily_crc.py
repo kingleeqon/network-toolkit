@@ -39,6 +39,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
+from core.textio import atomic_write_text, load_json_adaptive  # noqa: E402
 from core.exit_codes import (PIPE_BACKUP_FAIL, PIPE_BAD_CONFIG,  # noqa: E402
                              PIPE_COLLECT_FAIL, PIPE_COMPARE_FAIL,
                              PIPE_DATE_DIR_LACK, PIPE_OK, PIPE_TASK_FAIL)
@@ -71,8 +72,7 @@ def load_config(path):
     p = Path(path)
     if not p.is_file():
         raise IOError("配置文件不存在：%s" % p)
-    with open(str(p), "r", encoding="utf-8") as f:
-        raw = json.load(f)
+    raw = load_json_adaptive(p)  # 容忍记事本 GBK 保存
     cfg = {k: v for k, v in raw.items() if not k.startswith("_")}
     cfg.setdefault("devices", "")
     cfg.setdefault("archive_root", "")
@@ -100,8 +100,8 @@ def save_config(cfg, path=None):
         "backup_root": cfg.get("backup_root", ""),
         "daily_time": cfg.get("daily_time", "08:30"),
     }
-    with open(str(p), "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
+    atomic_write_text(p, json.dumps(payload, ensure_ascii=False, indent=2),
+                      encoding="utf-8")
     return p
 
 
@@ -114,8 +114,11 @@ WRAPPER = _HERE / "_run_daily.bat"
 def _run(cmd):
     import subprocess
     try:
+        # schtasks 输出是控制台代码页（中文版 GBK）：Windows 用 mbcs，
+        # 其他平台 mbcs 不存在，用 utf-8
+        enc = "mbcs" if sys.platform.startswith("win") else "utf-8"
         p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           encoding="mbcs", errors="replace")
+                           encoding=enc, errors="replace")
         return p.returncode == 0, ((p.stdout or "") + (p.stderr or "")).strip()
     except Exception as exc:
         return False, str(exc)

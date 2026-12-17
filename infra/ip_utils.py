@@ -73,16 +73,19 @@ def normalize_to_cidr(ip, mask):
     mask = str(mask or "").strip()
     version = detect_ip_version(ip)
     if version == "IPv4":
+        if not is_valid_ip(ip):
+            raise ValueError("无法识别的 IP 地址: %s" % ip)
         cidr = mask_to_cidr(mask)
         if cidr is None:
             raise ValueError("无效子网掩码: %s" % mask)
         return "%s/%d" % (ip, cidr)
     if version == "IPv6":
-        # IPv6 的掩码应为前缀长度
-        prefix = mask if mask.isdigit() else None
-        if prefix is None:
-            raise ValueError("IPv6 掩码须为前缀长度: %s" % mask)
-        return "%s/%s" % (ip, prefix)
+        # IPv6 的掩码应为前缀长度，且必须在 0-128 内（以前不校验范围）
+        if not mask.isdigit() or not 0 <= int(mask) <= 128:
+            raise ValueError("IPv6 前缀长度须为 0-128 的整数: %s" % mask)
+        if not is_valid_ip(ip):
+            raise ValueError("无法识别的 IP 地址: %s" % ip)
+        return "%s/%d" % (ip, int(mask))
     raise ValueError("无法识别的 IP 地址: %s" % ip)
 
 

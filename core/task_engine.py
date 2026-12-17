@@ -52,10 +52,14 @@ class TaskEngine:
         self._closed = threading.Event()
         self._started_at = None
         self._errored = False
+        self._tool_done_payload = None   # 工具 emit 的 done 只作摘要提示
+        self._final_done_sent = False    # 引擎终态 done 只发一次
 
     # —— 生命周期 ——
     def start(self, tool, params):
-        if self.state == RUNNING:
+        # CANCELLING 也不能 start：旧 worker 还没退出，新任务会与它
+        # 共用 rows/stats/ctx，统计与落盘全串（S8）
+        if self.state in (RUNNING, CANCELLING):
             raise RuntimeError("已有任务在执行")
         self.tool = tool
         self.params = params
@@ -69,6 +73,8 @@ class TaskEngine:
         self._closed = threading.Event()
         self._started_at = datetime.now()
         self._errored = False
+        self._tool_done_payload = None
+        self._final_done_sent = False
 
         self.output_dir = create_task_dirs(self.output_base, tool.id, self.task_id)
         self.ctx = TaskContext(self.task_id, self.output_dir, self._emit, logger, self.cancel_event)
@@ -120,8 +126,16 @@ class TaskEngine:
                 else:
                     self.stats["fail"] += 1
                     self.fail_reason_count[status_value] = self.fail_reason_count.get(status_value, 0) + 1
+        if t == MsgType.ERROR:
+            # 工具主动 emit error = 任务级失败（如参数非法、依赖缺失），
+            # 以前 _errored 不置位，0 行时还会判 SUCCEEDED，退出码骗人
+            self._errored = True
         if t == MsgType.DONE:
-            self._closed.set()
+            # 工具的 done 不直接进队列：工具可能 emit done 后又抛异常，
+            # 或还有收尾落盘没做完。先扣下作摘要提示，等 worker 真正
+            # 返回后由引擎发唯一终态 done（S8 竞态根源）
+            self._tool_done_payload = payload
+            return
         self.queue.put({"type": t, "payload": payload})
 
     def poll(self, handler, limit=DRAIN_LIMIT_PER_TICK):
@@ -166,9 +180,14 @@ class TaskEngine:
                     "detail": "%s: %s" % (type(exc).__name__, redact_text(str(exc))),
                 })
         finally:
-            # 工具若已自行发出 done，此处不再重复发送
-            if not self._closed.is_set():
-                self._emit(MsgType.DONE, {"summary": dict(self.stats)})
+            # worker 已返回（含异常路径）：此刻统计/错误标志才是最终值，
+            # 发唯一终态 done。payload 沿用工具 done 的 summary（若有），
+            # 否则用引擎统计。
+            if not self._final_done_sent:
+                self._final_done_sent = True
+                payload = self._tool_done_payload or {"summary": dict(self.stats)}
+                self._closed.set()
+                self.queue.put({"type": MsgType.DONE, "payload": payload})
 
     def _finalize(self):
         if self.state in TERMINAL_STATES:
@@ -214,7 +233,8 @@ class TaskEngine:
             "stats": dict(self.stats),
             "fail_reason_count": dict(self.fail_reason_count),
             "params": params_snapshot,
-            "result_file": "result.xlsx",
+            # 实际落盘的是 result.json（write_rows）；xlsx 只在用户导出时生成
+            "result_file": "result.json",
             "app_version": self.app_version,
         }
         try:
@@ -229,6 +249,8 @@ class TaskEngine:
             "level": "INFO",
             "msg": "任务结束：%s（成功 %d / 失败 %d / 跳过 %d）" % (self.state, success, fail, self.stats["skipped"]),
         })
+        if self.ctx is not None:
+            self.ctx.close()
 
     def _write_audit(self, summary):
         from core.result_writer import app_data_dir

@@ -61,9 +61,9 @@
 | U18 | 运行时图标生成 | `icons.py` | egui Painter 矢量绘制 21 种图标（24x24 设计稿对齐 `_STROKE=1.8`），随主题换色、无位图资源；顶栏/运行/取消/导出/历史按钮已接入 | [x] |
 | U19 | 高分屏 DPI 感知（125%~175%） | `dpi.py` | egui 原生缩放 | [x] |
 | U20 | 双标签页策略（按 output_tabs 渲染） | `main_window.py` | 按工具声明渲染 tab | [x] |
-| U21 | wip 工具点击提示「开发中」 | `main_window.py` | 保留该行为 | [x] |
+| U21 | wip 工具提示后允许运行（双 UI 策略统一，第二批 F1） | `main_window.py`/`app.rs` | 提示风险+允许运行，不再硬拦 | [x] |
 
-## 第三部分：13 个工具（参数 + 输出，Rust 表单/表格须逐项匹配）
+## 第三部分：13 个业务工具（另有演示工具 demo_scan，注册共 14 个）（参数 + 输出，Rust 表单/表格须逐项匹配）
 
 > 以下每个工具的参数（ParamSpec）与结果列（result_columns）均已在 Python 侧实现（✅ 保留）。
 > Rust 侧需：① 按参数渲染表单；② 按 output_tabs 渲染输出标签页；③ 按 result_columns 渲染结果表。
@@ -76,7 +76,7 @@
 | `crc_compare` | 接口CRC对比分析 | auto_root:dir; yesterday_dir:dir; today_dir:dir; out_dir:dir | 9 | result/log/summary |
 | `crc_trend` | CRC趋势分析 | date:choice(动态); show_global:bool(T); show_worsening:bool(T); worsen_days:int(3,2-30); show_vendor:bool(F); show_device:bool(F); device:choice(动态); max_devices:int(5,1-30); show_trend:bool(F); iface:text; top_n:int(20,1-100); log_axis:bool(T) | 3 | chart/log/summary |
 | `iface_collect` | 接口信息采集 | devices:device_list(必); concurrency:int(5,1-50); timeout:int(40,5-300); archive_dir:dir; backup_config:bool(F); backup_dir:dir | 7 | 默认 |
-| `iface_desc` | 接口描述采集 [wip] | devices:device_list(必); concurrency:int(10,1-50); timeout:int(30,5-300) | 6 | 默认 |
+| `iface_desc` | 接口描述采集 | devices:device_list(必); concurrency:int(10,1-50); timeout:int(30,5-300) | 6 | 默认 |
 | `demo_scan` | 演示：批量模拟采集 | count:int(20,1-200); concurrency:int(10,1-50); fail_rate:int(15,0-100) | 6 | 默认 |
 
 ### 检测类
@@ -90,14 +90,14 @@
 
 | 工具 id | 名称 | 参数 | 结果列数 | 备注 |
 |---|---|---|---|---|
-| `ip_extract` | 接口IP/管理口提取 [wip] | folder:dir(必); mode:choice(接口地址/管理环回口) | 9 | |
-| `session_extract` | 会话信息提取 [wip] | folder:dir(必); mode:choice(主机信息/仅文件名) | 5 | |
+| `ip_extract` | 接口IP/管理口提取 | folder:dir(必); mode:choice(接口地址/管理环回口) | 10 | 含相对路径列；管理/环回分行 |
+| `session_extract` | 会话信息提取 | folder:dir(必); mode:choice(主机信息/仅文件名) | 8 | 含相对路径/协议/端口列 |
 | `session_rename` | 会话Hostname修改 [wip] | folder:dir(必); manifest:file(必) | 5 | |
-| `session_sync` | 会话配置同步 [wip] | base_file:file(必); folder:dir(必) | 4 | |
-| `zte_check` | 中兴交换机合规检查 [wip] | devices:device_list(必); concurrency:int(10,1-50); timeout:int(30,5-300) | 6 | |
-| `ip_calc` | IP/CIDR转换计算 [wip] | input_file:file(必) | 7 | |
+| `session_sync` | 会话配置同步 [wip] | base_file:file(必); folder:dir(必) | 5 | 含「未同步字段」列 |
+| `zte_check` | 中兴交换机合规检查 | devices:device_list(必); concurrency:int; timeout:int; snmp_acl:text(2333); desc_prefixes:text; unused_desc:text; iface_types:text; check_snmp/check_desc:bool | 7 | 规则参数化；逐接口明细多行；合规结论在「检查结果」列 |
+| `ip_calc` | IP/CIDR转换计算 | input_text:text(multiline); input_file:file（二选一） | 7 | 单IP/CIDR/掩码/起止范围/分隔符/注释 |
 
-> **wip 工具说明**：`iface_desc`/`ip_calc`/`ip_extract`/`session_*`/`zte_check` 在 Python 侧标记为「开发中」，点击只提示不进入。用户要求全量保留——Rust 侧同样保留其行为（可跑通则开放，未完善则保持 wip 提示），**任何工具都不删除、不静默丢弃**。
+> **wip 工具说明（第二批更新）**：`iface_desc`/`ip_extract`/`zte_check`/`ip_calc`/`session_extract` 已完善并有回归测试覆盖，摘掉 wip 标记。仍标 wip 的只有写文件类 `session_rename`/`session_sync`（待真实 SecureCRT 样本校准字段键名与 dry-run 验证）。双 UI 策略统一为「提示风险 + 允许运行」，不再硬拦。**任何工具都不删除、不静默丢弃**。
 
 ## 第四部分：跨进程契约（bridge 层，新增）
 
@@ -116,7 +116,7 @@
 
 - 框架级功能：21 项
 - UI 框架功能：21 项
-- 工具：13 个（参数总计 约 70+ 个字段）
+- 工具：13 个业务 + 1 个演示（注册共 14 个）（参数总计 约 70+ 个字段）
 - 跨进程契约：6 项
 
 **总计约 61 个功能点 + 70+ 参数字段。Rust UI 完成一项，把对应 `[ ]` 改为 `[x]`。**

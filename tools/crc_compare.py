@@ -360,6 +360,8 @@ class CrcCompareTool(BaseTool):
             return None
         # Excel 落盘 7 列（含日期），去掉「状态」「失败原因」两列框架占位
         data = [[r[0], r[1], r[2], r[3], r[4], r[5], r[6], date_str] for r in rows]
+        from core.textio import escape_spreadsheet_cell
+        data = [[escape_spreadsheet_cell(v) for v in r] for r in data]
         df = pd.DataFrame(data, columns=_EXCEL_COLUMNS)
         df.sort_values(["设备名称", "接口名称"], inplace=True)
         try:

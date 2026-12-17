@@ -24,7 +24,7 @@
 - 🔐 **凭证不落盘** — Windows DPAPI 加密（Fernet 降级），工具只拿引用不碰明文
 - 🌐 **双通道连接** — netmiko / paramiko 按厂商自动切换，覆盖 7 家设备
 - ⏰ **双套定时** — 应用内调度（每工具独立时间点）+ Windows 计划任务（系统级流水线）
-- 🧩 **13 个内置工具** — 采集 / 备份 / CRC 对比 / 趋势 / 会话管理 / 合规检查 / Ping 检测
+- 🧩 **14 个注册工具**（13 个业务工具 + 演示工具）— 采集 / 备份 / CRC 对比 / 趋势 / 会话管理 / 合规检查 / Ping / 网段扫描
 - 🎨 **双主题 UI** — 深色 / 浅色语义色板，高分屏自适应，运行时生成图标
 - 📊 **秒开历史结果** — 紧凑 JSON 索引 + 分帧渲染，几千行结果不卡顿
 
@@ -48,7 +48,8 @@
 - 安装依赖（缺哪个装哪个，全部可选）：
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt            # 运行依赖
+pip install -r requirements-optional.txt   # 可选增强（pythonping 等）
 ```
 
 > 依赖都是可选的：没装 netmiko/paramiko 也能启动界面，只是连接类工具会提示依赖缺失；
@@ -63,7 +64,7 @@ python main.py --selftest   # 无界面冒烟：验证队列/并发/异常隔离
 python main.py --cli <tool_id> key=value ...  # 无界面运行指定工具（参数 key=value）
 python scripts/prune_output.py               # 清理 output/ 过期任务目录（默认干跑）
 python scripts/backfill_crc_index.py         # 给历史 CRC 结果补生成 .json 索引（秒开）
-python tests/run_all.py                      # 跑全部回归脚本（仅开发机有 tests/）
+python -m unittest discover -s tests -v     # 跑入库回归测试（脱敏样本）
 ```
 
 首次建议先跑 `--selftest`：它用内置的**演示工具**（不连真实设备）跑完整链路，
@@ -172,6 +173,11 @@ network-toolkit/
 │   ├── result_writer.py    # 输出目录、summary.json、导出、审计日志
 │   ├── errors.py           # 异常→失败原因映射（netmiko→paramiko→标准库）
 │   ├── exit_codes.py       # 退出码统一定义（CLI_* / 流水线两套语义）
+│   ├── params.py           # 参数归一化统一入口（CLI/bridge/调度按 ParamSpec 校验）
+│   ├── textio.py           # 编码与原子落盘（GBK 自适应/Excel 公式注入防护）
+│   ├── bridge.py           # Rust UI 桥接：消息流 JSON 化（协议行纯 ASCII）
+│   ├── bridge_actions.py   # Rust UI 管理命令（定时/凭证/历史/自检）
+│   ├── chart_data.py       # 图表数据化（Figure → 结构化数据过桥）
 │   └── scheduler.py        # 应用内定时调度器（每工具一个时间点，子进程执行）
 ├── infra/                 # 基础设施层
 │   ├── connector.py        # 双通道：netmiko / paramiko（+ telnetlib）
@@ -184,6 +190,8 @@ network-toolkit/
 │   ├── crc_history.py      # CRC 历史趋势库（扫描 output 按天聚合 + 紧凑索引）
 │   ├── output_prune.py     # output/ 生命周期管理（只删过期任务目录，默认干跑）
 │   ├── device_loader.py    # Excel/CSV/TXT 清单导入与校验
+│   ├── host_scan.py        # 网段存活扫描与深度探测
+│   └── ping_runner.py      # Ping 双引擎（系统 ping / pythonping）
 │   └── vendor_profiles.json# 厂商命令集/驱动/特殊设备名单（现场唯一维护点）
 ├── ui/                    # 界面层（tkinter + ttkbootstrap 主题层）
 │   ├── dpi.py              # 高 DPI 感知（3K 屏 125%~175%；必须在 Tk 创建前调用）
@@ -196,6 +204,8 @@ network-toolkit/
 │   ├── form_builder.py     # Schema 驱动表单生成（ToolTip 帮助提示、双列自适应）
 │   ├── result_view.py      # 结果表（排序/筛选/导出；失败行使用主题语义色）
 │   ├── log_view.py         # 运行日志（等级配色跟随主题）
+│   ├── host_scan_view.py   # 网段扫描 256 格可视化
+│   ├── ping_chart.py       # Ping 延迟图表
 │   ├── auto_task_dialog.py # 「定时任务」设置窗口（应用内到点自跑）
 │   ├── schedule_overview.py# 「定时任务总览」窗口（下次时间/运行状态/上次结果）
 │   └── credential_dialog.py# 凭证管理窗口（DPAPI 加密，明文不落盘）
@@ -219,11 +229,14 @@ network-toolkit/
 │   ├── install_task.bat    # 注册/取消 Windows 计划任务
 │   ├── prune_output.py     # 清理过期任务目录（默认干跑）
 │   ├── backfill_crc_index.py# 给历史 xlsx 批量补 .json 索引（秒开）
-│   └── push_via_api.py     # 通过 GitHub API 推送（内部脚本，不入库）
+│   └── push_via_api.py     # 通过 GitHub API 推送（内部脚本）
+├── rust-ui/                # Rust egui 界面（驱动 Python 逻辑，见 rust-ui/README.md）
+├── docs/                   # 功能清单等文档
+├── tests/                  # 入库回归测试（脱敏样本，unittest 可跑）
 └── output/                # 结果输出：output/{tool_id}/{时间戳}_{task}/...
 
-> `tests/`（本地回归脚本）**不入库**，只在开发机上保留、已被 .gitignore 忽略。
-> 它不属于程序本体，运行完全不依赖；内容与用途见 tests/README_本地测试.md。
+> `tests/` 是入库的脱敏样本回归测试（unittest/pytest 均可跑），不连真实设备。
+> 它不属于程序本体，运行完全不依赖。
 ```
 
 ## 4. 如何接入一个新工具（照抄 demo_scan.py）
@@ -332,11 +345,15 @@ class MyTool(BaseTool):
 清单导入（CSV/TXT/xlsx）、凭证加密（DPAPI/Fernet）、双通道连接层、
 应用内定时调度 + Windows 计划任务、`--cli` 无界面运行、双主题 UI。
 
-**已整合工具（13 个）**：批量备份、接口信息采集、接口描述采集、接口 CRC 对比分析、
-CRC 趋势分析、批量 Ping 检测、接口IP/管理口提取、IP/CIDR 转换、会话信息提取、
-会话 Hostname 修改、会话配置同步、中兴交换机合规检查，另有演示工具 `demo_scan`。
+**已整合工具（14 个注册，13 个业务 + 演示）**：批量备份、接口信息采集、接口描述采集、
+接口 CRC 对比分析、CRC 趋势分析、批量 Ping 检测、网段存活 IP 扫描、
+接口IP/管理口提取、IP/CIDR 转换、会话信息提取、会话 Hostname 修改、
+会话配置同步、中兴交换机合规检查，另有演示工具 `demo_scan`。
+其中接口描述采集、接口IP/管理口提取、IP/CIDR 转换、会话信息提取、中兴合规检查
+已完善并有回归测试覆盖；会话 Hostname 修改与会话配置同步仍标「完善中」
+（双 UI 均可运行、结果请人工核对，待真实 SecureCRT 样本校准）。
 
-**后续版本**：地址扫描与信息采集工具、结果统计页、参数模板、失败项重试、打包 exe。
+**后续版本**：结果统计页、参数模板、失败项重试。部署方式为 .venv + `python main.py`（不打包 exe）。
 **明确不做**：账号权限、Web 化、配置下发。
 
 > 本工具会登录网络设备执行命令，请确认已获得设备管理方授权，并使用只读账号。
@@ -364,7 +381,8 @@ CRC 趋势分析、批量 Ping 检测、接口IP/管理口提取、IP/CIDR 转�
 - Install dependencies (install only what's missing; all are optional):
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt            # 运行依赖
+pip install -r requirements-optional.txt   # 可选增强（pythonping 等）
 ```
 
 > All dependencies are optional: the UI starts even without netmiko/paramiko, but connection-based tools will report missing dependencies.
@@ -379,7 +397,7 @@ python main.py --selftest   # Headless smoke test: queue / concurrency / failure
 python main.py --cli <tool_id> key=value ...  # Run a tool headlessly (parameters as key=value)
 python scripts/prune_output.py               # Clean expired task directories in output/ (dry run by default)
 python scripts/backfill_crc_index.py         # Generate .json indexes for historical CRC results (fast open)
-python tests/run_all.py                      # Run all regression scripts (tests/ is dev-machine only)
+python -m unittest discover -s tests -v     # Run tracked regression tests (sanitized samples)
 ```
 
 Run `--selftest` first: it uses the built-in **demo tool** (no real devices) to exercise the full pipeline,
@@ -538,8 +556,8 @@ network-toolkit/
 └── output/                      # Results: output/{tool_id}/{timestamp}_{task}/...
 ```
 
-> `tests/` (local regression scripts) is **not tracked by git**; it exists only on dev machines and is ignored via .gitignore.
-> It is not part of the program and is not needed at runtime; see `tests/README_本地测试.md` for its purpose.
+> `tests/` holds tracked regression tests with sanitized samples (unittest/pytest), never touching real devices.
+> It is not part of the program and is not needed at runtime.
 
 ### 4. Adding a new tool (copy demo_scan.py)
 

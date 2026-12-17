@@ -6,6 +6,7 @@
 - 点击存活格由主窗口发起深度扫描（OS / SNMP 厂商 / 主机名 / TCP 全端口），
   结果通过 hostscan 消息回传显示
 """
+from core.errors import ConfigError
 from core.tool_base import BaseTool, ParamSpec
 from core.message import ItemStatus, MsgType
 from infra import host_scan as hs
@@ -53,8 +54,7 @@ class HostScanTool(BaseTool):
         try:
             ips = hs.parse_network(params.get("network"))
         except ValueError as exc:
-            emit("error", {"msg": str(exc)})
-            return
+            raise ConfigError("扫描范围参数非法：%s" % exc)
         ctx.log("开始网段存活扫描：%d 个 IP" % len(ips))
 
         # 先投递目标列表（UI 建 16×16 网格）

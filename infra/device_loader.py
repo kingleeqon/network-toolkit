@@ -44,7 +44,7 @@ class Device:
     hostname: str = ""
     vendor: str = ""
     protocol: str = "ssh"
-    port: int = 22
+    port: int = 0   # 0=未指定，导入时按协议填 22/23（默认 22 会顶掉 telnet 的 23）
     credential_ref: str = ""
     username: str = ""          # 清单里直接带的登录用户名
     password: str = ""          # 清单里直接带的登录密码（只在内存里，不落盘/不进日志）
@@ -75,6 +75,42 @@ def _clean(value):
     if text.lower() in _PLACEHOLDER:
         return ""
     return text
+
+
+def _clean_password(value):
+    """密码字段专用清理：占位词不清除（真密码可能就叫 None/-），
+    Excel 数字密码 123.0 还原为 123 并由调用方告警前导零风险。"""
+    if value is None:
+        return "", False
+    if isinstance(value, float) and value == int(value):
+        return str(int(value)), True
+    if isinstance(value, int):
+        return str(value), True
+    return str(value).strip(), False
+
+
+def _parse_port(value):
+    """端口解析：接受 22 / "22" / Excel 数字 22.0；非法或越界返回 None。"""
+    if value is None or str(value).strip() == "":
+        return 0
+    try:
+        num = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    if num != int(num) or not (1 <= int(num) <= 65535):
+        return None
+    return int(num)
+
+
+def _normalize_protocol(value):
+    """协议归一化：ssh/telnet（容忍“SSH协议”写法）；未知返回 None。"""
+    text = str(value or "").strip().lower()
+    text = text.replace("协议", "").strip()
+    if text in ("", "ssh"):
+        return "ssh"
+    if text == "telnet":
+        return "telnet"
+    return None
 
 
 def _build_alias_index():
@@ -297,6 +333,18 @@ def _parse_rows(rows, errors, default_credential_ref):
 
     has_header = any(mapped)
     if has_header:
+        # 重复映射表头（如两列都叫 IP）：保留第一列并告警，
+        # 以前后列静默覆盖前列，清单错位无从察觉（F11）
+        seen_fields = {}
+        for i, field_name in enumerate(mapped):
+            if not field_name:
+                continue
+            if field_name in seen_fields:
+                errors.append("表头「%s」与「%s」重复映射到同一字段，已忽略后者"
+                              % (header[i], header[seen_fields[field_name]]))
+                mapped[i] = None
+            else:
+                seen_fields[field_name] = i
         data_rows = rows[1:]
     else:
         data_rows = rows
@@ -306,6 +354,11 @@ def _parse_rows(rows, errors, default_credential_ref):
     seen = set()
     by_ip = {}
     dup_count = 0
+    dup_conflicts = []
+    bad_port_rows = []
+    bad_protocol_rows = []
+    numeric_password_rows = 0
+    placeholder_password_rows = 0
     no_cred_rows = 0
     bad_ip_count = 0
     bad_ip_samples = []
@@ -331,12 +384,24 @@ def _parse_rows(rows, errors, default_credential_ref):
             for i, field_name in enumerate(mapped):
                 if not field_name or i >= len(cells):
                     continue
-                value = cells[i]
-                if field_name == "port":
-                    d.port = int(value) if value.isdigit() else (
-                        23 if d.protocol == "telnet" else 22)
-                else:
+                if field_name in ("password", "enable_password"):
+                    value, was_numeric = _clean_password(raw[i])
+                    if was_numeric and value:
+                        numeric_password_rows += 1
+                    if value.lower() in _PLACEHOLDER:
+                        if field_name == "enable_password":
+                            value = ""  # enable 可选，占位词按未设置处理
+                        else:
+                            placeholder_password_rows += 1
                     setattr(d, field_name, value)
+                elif field_name == "port":
+                    port = _parse_port(raw[i])
+                    if port is None:
+                        bad_port_rows.append(idx)
+                        port = 0
+                    d.port = port
+                else:
+                    setattr(d, field_name, cells[i])
         else:
             d = Device(ip=cells[0])
             if len(cells) > 1:
@@ -344,9 +409,12 @@ def _parse_rows(rows, errors, default_credential_ref):
             if len(cells) > 2:
                 d.remark = ",".join(cells[2:])
 
-        if not d.protocol:
-            d.protocol = "ssh"
-        d.port = d.port or (23 if d.protocol.lower() == "telnet" else 22)
+        protocol = _normalize_protocol(d.protocol)
+        if protocol is None:
+            bad_protocol_rows.append((idx, d.protocol))
+            continue
+        d.protocol = protocol
+        d.port = d.port or (23 if d.protocol == "telnet" else 22)
         if not d.credential_ref:
             d.credential_ref = default_credential_ref
 
@@ -371,6 +439,16 @@ def _parse_rows(rows, errors, default_credential_ref):
                     prev.hostname = d.hostname
                 if not prev.vendor and d.vendor:
                     prev.vendor = d.vendor
+                # 同 IP 但端口/协议/凭证不同：合并会丢掉后者，必须告警
+                for field_name, label in (("port", "端口"),
+                                          ("protocol", "协议"),
+                                          ("credential_ref", "凭证"),
+                                          ("username", "用户名")):
+                    if getattr(prev, field_name) != getattr(d, field_name):
+                        dup_conflicts.append("%s 的%s不一致（%s / %s）"
+                                             % (d.ip, label,
+                                                getattr(prev, field_name),
+                                                getattr(d, field_name)))
             continue
         if not d.credential_ref and not (d.username or d.password):
             if cred_col_present:
@@ -388,6 +466,23 @@ def _parse_rows(rows, errors, default_credential_ref):
 
     if dup_count:
         errors.append("有 %d 行与前面的 IP 重复，已自动合并为同一台设备" % dup_count)
+    if dup_conflicts:
+        errors.append("重复 IP 存在字段冲突，已保留首行：%s"
+                      % "；".join(dup_conflicts[:5]))
+    if bad_port_rows:
+        errors.append("有 %d 行端口非法（应为 1-65535），已按协议默认端口处理（行：%s）"
+                      % (len(bad_port_rows),
+                         "、".join(str(i) for i in bad_port_rows[:5])))
+    if bad_protocol_rows:
+        errors.append("有 %d 行协议不认识已跳过（仅支持 ssh/telnet，例：%s）"
+                      % (len(bad_protocol_rows),
+                         "、".join("第%d行 %s" % x for x in bad_protocol_rows[:5])))
+    if numeric_password_rows:
+        errors.append("有 %d 行密码在 Excel 里是数字格式，前导零可能已丢失；"
+                      "建议把密码列设为文本格式" % numeric_password_rows)
+    if placeholder_password_rows:
+        errors.append("有 %d 行密码是 None/- 等占位词，已按字面值保留；"
+                      "若本意是空密码请清空该单元格" % placeholder_password_rows)
     if bad_ip_count:
         errors.append("有 %d 行 IP 格式非法，已跳过（例：%s）"
                       % (bad_ip_count, "、".join(bad_ip_samples)))

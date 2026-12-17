@@ -21,7 +21,8 @@ from pathlib import Path
 from core.message import ItemStatus
 from core.tool_base import BaseTool, ParamSpec
 from infra.connector import run_e1000
-from infra.naming import device_stem, record_device_failure, write_text
+from infra.naming import (device_stem, record_device_failure,
+                          unique_device_stems, write_text)
 from infra.vendor_profiles import (filter_supported, get_cmd, get_device_type_label,
                                  get_e1000, get_e1000_sequence, get_end_marker,
                                  get_paging_cmd)
@@ -35,7 +36,7 @@ def device_log_name(device):
     return device_stem(device)
 
 
-def archive_one(archive_root, device, text, day=None):
+def archive_one(archive_root, device, text, day=None, stem=None):
     """把一台设备的回显归档为 <root>/<YYYY-MM-DD>/<设备名>.log，返回路径。
 
     day 由调用方传入（整批用同一个日期）：采集跨零点时不会把同一批设备
@@ -44,7 +45,7 @@ def archive_one(archive_root, device, text, day=None):
     day = day or datetime.now().strftime("%Y-%m-%d")
     folder = Path(archive_root) / day
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / ("%s.log" % device_log_name(device))
+    path = folder / ("%s.log" % (stem or device_log_name(device)))
     write_text(path, text or "")
     return path
 
@@ -106,11 +107,14 @@ class IfaceCollectTool(BaseTool):
         # 整批固定同一个日期：跨零点采集时不会分裂到两个日期目录
         day = datetime.now().strftime("%Y-%m-%d")
 
+        stems = unique_device_stems(devices)
         if archive_root:
             names = [device_log_name(d) for d in devices]
-            dup = sorted({n for n in names if names.count(n) > 1})
+            dup = sorted({n for n in names
+                          if sum(1 for x in names
+                                 if x.casefold() == n.casefold()) > 1})
             if dup:
-                ctx.log("设备清单里有重名：%s —— 同名日志会互相覆盖，请改成唯一设备名"
+                ctx.log("设备清单里有重名：%s —— 已自动加 IP 后缀区分，不再互相覆盖"
                         % "、".join(dup), level="WARN")
             no_name = [d.ip for d in devices if not (d.hostname or "").strip()]
             if no_name:
@@ -184,12 +188,13 @@ class IfaceCollectTool(BaseTool):
             label = get_device_type_label(dev.vendor, dev.hostname)
             if archive_root:
                 # 归档失败要让这台设备算失败：否则对比阶段会用到半截日志
-                archive_one(archive_root, dev, "%s\n\n%s" % (label, text or ""), day=day)
+                archive_one(archive_root, dev, "%s\n\n%s" % (label, text or ""),
+                            day=day, stem=stems[id(dev)])
 
             if also_cfg and cfg_text:
                 folder = Path(backup_root) / day
                 folder.mkdir(parents=True, exist_ok=True)
-                cfg_path = folder / ("%s.cfg" % device_stem(dev))
+                cfg_path = folder / ("%s.cfg" % stems[id(dev)])
                 # 与 batch_backup 的 .cfg 格式一致：首行厂商标识 + 空行 + 配置
                 write_text(cfg_path, "%s\n\n%s" % (label, cfg_text))
 

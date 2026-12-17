@@ -40,9 +40,11 @@ fn install_cjk_font(ctx: &egui::Context) {
         return; // 字体只需装一次；每帧 set_fonts 会清字体缓存
     }
     let candidates = [
-        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/msyh.ttc",   // 微软雅黑 Win7+
         "C:/Windows/Fonts/msyhbd.ttc",
-        "C:/Windows/Fonts/simsun.ttc",
+        "C:/Windows/Fonts/simsun.ttc", // 宋体（老系统/精简版兜底）
+        "C:/Windows/Fonts/simhei.ttf", // 黑体
+        "C:/Windows/Fonts/deng.ttf",   // 等线 Win10+
         // Linux 预览/开发环境（Noto CJK）
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
@@ -67,6 +69,11 @@ fn install_cjk_font(ctx: &egui::Context) {
                 .insert(0, "cjk".to_string());
             break;
         }
+    }
+    if !fonts.font_data.contains_key("cjk") {
+        // egui 默认字体不含中文：一个候选都读不到时界面中文全是方块，
+        // 不能静默——stderr 至少留一句，现场排查先看这里
+        eprintln!("[network-toolkit] 未找到系统 CJK 字体，中文将显示为方块；                   请确认 C:/Windows/Fonts 下有 msyh.ttc 或 simsun.ttc");
     }
     ctx.set_fonts(fonts);
 }
@@ -182,6 +189,8 @@ struct CredentialDialogState {
     edit_user: String,
     edit_secret: String,
     edit_enable: String,
+    edit_has_enable: bool,
+    clear_enable: bool,
     msg: String,
 }
 
@@ -547,7 +556,7 @@ impl MainApp {
             ("do_ports".to_string(), "true".to_string()),
         ];
         match run_action(&self.python, &self.app_dir, "deep_scan", &params) {
-            Ok(rx) => self.deep_rx = Some(rx),
+            Ok(handle) => self.deep_rx = Some(handle.rx),
             Err(e) => {
                 self.hostscan.scanning = None;
                 self.push_log("ERROR", format!("深度扫描启动失败：{}", e));
@@ -706,10 +715,29 @@ impl MainApp {
 
     fn schedule_op(&mut self, op: &str, key: String, at: String, enabled: bool) {
         let action = format!("schedule_{}", op);
-        let mut params = vec![("key".to_string(), key)];
+        let mut params = vec![("key".to_string(), key.clone())];
         if op == "set" {
             params.push(("at".to_string(), at));
             params.push(("enabled".to_string(), enabled.to_string()));
+            // F7：把该工具当前表单参数一并同步进定时快照（对齐 Python UI
+            // 的 _sync_sched_params）。以前只传 key/at/enabled，到点跑的
+            // 是旧参数甚至空参数。表单没打开过该工具则不传，保留旧快照。
+            if let Some(form) = self.forms.get(&key) {
+                let kinds: std::collections::HashMap<String, String> = self
+                    .manifest.as_ref()
+                    .and_then(|m| m.tools.iter().find(|t| t.id == key))
+                    .map(|t| t.params.iter()
+                        .map(|p| (p.key.clone(), p.kind.clone())).collect())
+                    .unwrap_or_default();
+                let mut map = serde_json::Map::new();
+                for (k, v) in form.iter() {
+                    let kind = kinds.get(k).map(|s| s.as_str()).unwrap_or("");
+                    map.insert(k.clone(), serde_json::Value::String(
+                        clean_param(kind, &v.as_param())));
+                }
+                params.push(("params_json".to_string(),
+                             serde_json::Value::Object(map).to_string()));
+            }
         }
         let msg = match call_action(&self.python, &self.app_dir, &action, &params) {
             Ok(_) => { self.load_schedule(); "操作成功".to_string() }
@@ -736,15 +764,21 @@ impl MainApp {
             self.cred_dlg.msg = "名称不能为空".into();
             return;
         }
-        let params = vec![
+        // secret/enable 留空 = 保留原值（后端语义）；参数经 stdin 传，不进命令行
+        let mut params = vec![
             ("name".to_string(), name),
             ("username".to_string(), self.cred_dlg.edit_user.clone()),
             ("secret".to_string(), self.cred_dlg.edit_secret.clone()),
             ("enable".to_string(), self.cred_dlg.edit_enable.clone()),
         ];
+        if self.cred_dlg.clear_enable {
+            params.push(("clear_enable".to_string(), "true".to_string()));
+        }
         let msg = match call_action(&self.python, &self.app_dir, "credential_set", &params) {
             Ok(_) => {
                 self.cred_dlg.edit_secret.clear();
+                self.cred_dlg.edit_enable.clear();
+                self.cred_dlg.clear_enable = false;
                 self.load_credentials();
                 "已保存（密码不回显）".to_string()
             }
@@ -2388,6 +2422,12 @@ fn render_schedule_window(
                         ui.label(if e.enabled { "启用" } else { "停用" });
                         ui.label(&e.next_run);
                         ui.horizontal(|ui| {
+                            // 启用/停用走 set：顺带把当前表单参数同步进快照（F7）
+                            let toggle = if e.enabled { "停用" } else { "启用" };
+                            if ui.button(toggle).clicked() {
+                                *op_out = Some(("set".into(), e.key.clone(),
+                                                e.at.clone(), !e.enabled));
+                            }
                             if ui.button("立即运行").clicked() {
                                 *op_out = Some(("run_now".into(), e.key.clone(), String::new(), false));
                             }
@@ -2445,7 +2485,10 @@ fn render_credential_window(
                     if let Some(c) = to_edit {
                         st.edit_name = c.name;
                         st.edit_user = c.username;
-                        st.edit_enable = c.enable;
+                        // enable 明文不回显：留空保存保留原值
+                        st.edit_enable.clear();
+                        st.edit_has_enable = c.has_enable;
+                        st.clear_enable = false;
                         st.edit_secret.clear();
                     }
                 });
@@ -2454,14 +2497,20 @@ fn render_credential_window(
             egui::Grid::new("cred_edit").num_columns(2).show(ui, |ui| {
                 ui.label("名称"); ui.text_edit_singleline(&mut st.edit_name); ui.end_row();
                 ui.label("用户名"); ui.text_edit_singleline(&mut st.edit_user); ui.end_row();
-                ui.label("密码"); ui.add(egui::TextEdit::singleline(&mut st.edit_secret).password(true)); ui.end_row();
-                ui.label("启用串"); ui.text_edit_singleline(&mut st.edit_enable); ui.end_row();
+                ui.label("密码"); ui.add(egui::TextEdit::singleline(&mut st.edit_secret).password(true)
+                    .hint_text("编辑已有凭证时留空保留原值")); ui.end_row();
+                ui.label("启用串"); ui.add(egui::TextEdit::singleline(&mut st.edit_enable).password(true)
+                    .hint_text(if st.edit_has_enable { "已设置，留空保留原值" } else { "可选" })); ui.end_row();
+                if st.edit_has_enable {
+                    ui.label(""); ui.checkbox(&mut st.clear_enable, "清除已保存的启用串"); ui.end_row();
+                }
             });
             ui.horizontal(|ui| {
                 if ui.button("保存").clicked() { *want_save = true; }
                 if ui.button("清空").clicked() {
                     st.edit_name.clear(); st.edit_user.clear();
                     st.edit_secret.clear(); st.edit_enable.clear();
+                    st.edit_has_enable = false; st.clear_enable = false;
                 }
                 if !st.msg.is_empty() { ui.label(&st.msg); }
             });
