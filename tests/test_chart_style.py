@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""图表视觉规范 + 走势图区间累计增量口径（用户评价「好丑」后重做）。
+"""图表视觉规范（仪表盘风，用户选的 C 样张）+ 走势图区间累计增量口径。
 
 - 累计线不再画 CRC 绝对值平线：从首日差值起只累加正增长，
   重置日断开且不扣减；
-- 统一配色/网格/图例无边框/去上右边框；
-- 深色模式底色与文字跟随。
+- 浅灰底+白卡绘图区、排行前三名红/橙/黄其余蓝、数值加粗；
+- 标题左对齐加粗+灰色副标题（导出完整版，GUI 小图不画）；
+- 深色模式是深色版仪表盘（深灰底+稍亮绘图区）。
 """
 import math
 import unittest
@@ -68,21 +69,74 @@ class TestChartStyle(unittest.TestCase):
         from core import chart_style as cs
         cs.set_dark_mode(False)
 
+    def _hex(self, rgba):
+        return "#%02x%02x%02x" % tuple(round(c * 255) for c in rgba[:3])
+
     def test_bar_style_unified(self):
         from matplotlib.figure import Figure
         from core import chart_style as cs
         from tools.crc_trend import CrcTrendTool
-        rows = [{"iface": "GE0/0/1", "device": "SW-01", "value": 50000},
-                {"iface": "GE0/0/2", "device": "SW-02", "value": 5}]
+        # rows 是下→上显示序：第 1 名在最后
+        rows = [{"iface": "GE0/0/%d" % i, "device": "SW-0%d" % i,
+                 "value": v}
+                for i, v in enumerate([5, 400, 3000, 20000, 50000], 1)]
+        fig = CrcTrendTool._draw_barh(
+            Figure, rows, "CRC差值",
+            heading=("CRC 差值排行 Top5", "2026-12-14 · 全局接口"))
+        ax = fig.axes[0]
+        pal = cs.palette()
+        self.assertEqual(pal["bg"], "#f1f5f9")
+        self.assertEqual(pal["card"], "#ffffff")
+        self.assertEqual(pal["primary"], "#3b82f6")
+        self.assertEqual(pal["top"], ["#dc2626", "#f97316", "#f59e0b"])
+        # 浅灰底 + 白色绘图区卡片，边框浅灰四边都在
+        self.assertEqual(self._hex(fig.get_facecolor()), "#f1f5f9")
+        self.assertEqual(self._hex(ax.get_facecolor()), "#ffffff")
+        for spine in ax.spines.values():
+            self.assertTrue(spine.get_visible())
+        # 前三名红/橙/黄，其余蓝（patches 顺序与 rows 一致）
+        faces = [self._hex(p.get_facecolor()) for p in ax.patches]
+        self.assertEqual(faces, ["#3b82f6", "#3b82f6", "#f59e0b",
+                                 "#f97316", "#dc2626"])
+        # Top3 数值标注加粗，其余不加粗
+        weights = [t.get_fontweight() for t in ax.texts]
+        self.assertEqual(weights[-3:], ["bold"] * 3)
+        self.assertEqual(weights[:2], ["normal"] * 2)
+        # heading 挂在图上，导出才画；GUI 小图本身无标题
+        self.assertEqual(fig._ntk_heading,
+                         ("CRC 差值排行 Top5", "2026-12-14 · 全局接口"))
+        self.assertEqual(ax.get_title(), "")
+        artists = cs.draw_export_heading(fig)
+        texts = [a.get_text() for a in artists]
+        self.assertEqual(texts, ["CRC 差值排行 Top5",
+                                 "2026-12-14 · 全局接口"])
+        self.assertEqual(artists[0].get_fontweight(), "bold")
+        self.assertEqual(artists[0].get_ha(), "left")
+        for a in artists:
+            a.remove()
+
+    def test_rank_subtitle_conclusion_from_data(self):
+        from tools.crc_trend import _rank_subtitle
+        self.assertEqual(
+            _rank_subtitle("2026-12-14", "全局接口", [1187255, 46890, 10]),
+            "2026-12-14 · 全局接口 · 第一名是第二名的 25 倍")
+        # 算不出结论（差距小/只有一个）就不硬凑
+        self.assertEqual(_rank_subtitle("2026-12-14", "全局接口", [100, 90]),
+                         "2026-12-14 · 全局接口")
+        self.assertEqual(_rank_subtitle("2026-12-14", "全局接口", [100]),
+                         "2026-12-14 · 全局接口")
+
+    def test_reset_bar_hatched(self):
+        from matplotlib.figure import Figure
+        from tools.crc_trend import CrcTrendTool
+        rows = [{"iface": "GE0/0/1", "device": "SW-01", "value": -5000},
+                {"iface": "GE0/0/2", "device": "SW-02", "value": 50000}]
         fig = CrcTrendTool._draw_barh(Figure, rows, "CRC差值")
         ax = fig.axes[0]
-        self.assertFalse(ax.spines["top"].get_visible())
-        self.assertFalse(ax.spines["right"].get_visible())
-        # 柱色是沉稳蓝，不是纯红
-        face = ax.patches[0].get_facecolor()
-        self.assertNotEqual(tuple(round(c, 2) for c in face[:3]),
-                            (0.91, 0.30, 0.24))
-        self.assertEqual(cs.palette()["primary"], "#4e79a7")
+        # 重置柱橙+斜纹，与第 2 名橙色区分；标注写清「（重置）」
+        self.assertEqual(self._hex(ax.patches[0].get_facecolor()), "#f97316")
+        self.assertTrue(ax.patches[0].get_hatch())
+        self.assertIn("重置", ax.texts[0].get_text())
 
     def test_ping_no_duplicate_title_and_frameless_legend(self):
         from ui import ping_chart as pc
@@ -109,9 +163,15 @@ class TestChartStyle(unittest.TestCase):
             fig.get_facecolor(),
             tuple(int(cs.palette(True)["bg"][i:i + 2], 16) / 255.0
                   for i in (1, 3, 5)) + (1.0,))
-        # 切回浅色重涂已有图
+        # 深色版仪表盘：深灰底 + 稍亮绘图区，不是白底
+        self.assertEqual(cs.palette(True)["bg"], "#0f172a")
+        self.assertEqual(cs.palette(True)["card"], "#1e293b")
+        # 切回浅色重涂已有图：浅灰底
         cs.restyle_figure(fig, False)
-        self.assertEqual(fig.get_facecolor(), (1.0, 1.0, 1.0, 1.0))
+        self.assertEqual(
+            fig.get_facecolor(),
+            tuple(int("#f1f5f9"[i:i + 2], 16) / 255.0
+                  for i in (1, 3, 5)) + (1.0,))
 
 
 if __name__ == "__main__":

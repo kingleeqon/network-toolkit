@@ -107,6 +107,30 @@ def _raw_to_data(raw: Any, title: str, key: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+
+def _subtitle_for(data, fig):
+    """仪表盘风副标题：图自带 heading 优先，Ping 图按数据现算关键指标。"""
+    heading = getattr(fig, "_ntk_heading", None) if fig is not None else None
+    if heading and len(heading) > 1 and heading[1]:
+        return str(heading[1])
+    try:
+        if data.get("kind") == "line" and "RTT" in str(data.get("y_label", "")):
+            series = data.get("series") or []
+            ys = [pt[1] for s_ in series for pt in s_.get("points", [])]
+            sub = "%d 个目标" % len(series)
+            if ys:
+                sub += " · 最高延迟 %.1fms" % max(ys)
+            if data.get("no_reply"):
+                sub += " · %d 个目标无回包" % len(data["no_reply"])
+            return sub
+        if "丢包率" in str(data.get("value_label", "")) and data.get("values"):
+            return "%d 个目标 · 最高 %s %g%%" % (
+                len(data["values"]), data["labels"][0], data["values"][0])
+    except Exception:
+        pass
+    return ""
+
+
 def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """这是我的总入口：从 chart 消息的 payload 里做出 chartdata，做不出来就返回 None，不耽误原来的消息流。"""
     if not isinstance(payload, dict):
@@ -120,6 +144,7 @@ def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             data = _raw_to_data(raw, title, key)
             if data:
                 data["key"] = key
+                data["subtitle"] = _subtitle_for(data, payload.get("figure"))
                 return data
         except Exception:
             pass
@@ -132,6 +157,7 @@ def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             data = dict(direct)
             data.setdefault("title", title)
             data["key"] = key
+            data["subtitle"] = _subtitle_for(data, fig)
             return data
     # crc_trend 的数据在 Figure 的 _ntk_hover 里，去那儿找
     if fig is not None:
@@ -139,6 +165,7 @@ def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             data = _hover_to_data(fig, title)
             if data:
                 data["key"] = key
+                data["subtitle"] = _subtitle_for(data, payload.get("figure"))
                 return data
         except Exception:
             pass
@@ -148,6 +175,7 @@ def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             data = _notice_to_data(fig, title)
             if data:
                 data["key"] = key
+                data["subtitle"] = _subtitle_for(data, payload.get("figure"))
                 return data
         except Exception:
             pass

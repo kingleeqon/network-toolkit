@@ -23,7 +23,7 @@ _MAX_POINTS = 500
 MAX_LEGEND = 6            # 图例最多 6 条 + 省略号（多了会撑出图表底部）
 from core import chart_style as cs
 
-# 无回包目标（100% 丢包）在延迟图里的标记色（降饱和橙红）
+# 无回包目标（100% 丢包）在延迟图里的标记色（仪表盘红）
 _NO_REPLY_COLOR = cs.ALERT
 
 
@@ -226,6 +226,14 @@ def draw_latency(fig, raw):
                            handletextpad=0.4, borderpad=0.2,
                            labelspacing=0.25, columnspacing=1.0)
         cs.style_legend(legend)
+    # 导出 PNG 用完整标题+副标题；GUI 卡片小图不画（卡片头已有标题）
+    n_targets = len(series) + len(no_reply)
+    sub = "%d 个目标" % n_targets
+    if all_y:
+        sub += " · 最高延迟 %.1fms" % max(all_y)
+    if no_reply:
+        sub += " · %d 个目标无回包" % len(no_reply)
+    cs.set_heading(fig, "Ping 延迟走势", sub)
     _tight_layout_safe(fig)
     return fig
 
@@ -242,16 +250,17 @@ def draw_loss(fig, loss_by_target):
     pal = cs.palette()
     cs.style_figure(fig)
     if items:
-        # 按严重度着色：0 丢包灰（柱高为 0 只留标注）、轻微橙、严重橙红，
-        # 不再整排纯红——全红等于没重点
+        # 仪表盘风按严重度着色：0 丢包灰（柱高为 0 只留标注）、
+        # 轻微橙、严重红，数值深色加粗
         colors = [pal["zero"] if v == 0 else
                   (pal["reset"] if v < 20 else pal["alert"])
                   for _, v in items]
         ax.bar(range(len(items)), [v for _, v in items], color=colors,
-               width=cs.BAR_WIDTH, alpha=0.92)
+               width=cs.BAR_WIDTH)
         for i, (_, v) in enumerate(items):
             ax.text(i, v + 2.5, "%g%%" % v, ha="center", va="bottom",
-                    fontsize=cs.FS_NOTE, color=pal["muted"])
+                    fontsize=cs.FS_NOTE, fontweight="bold",
+                    color=pal["text"])
         ax.set_xticks(range(len(items)))
         ax.set_xticklabels([k for k, _ in items], rotation=20,
                            ha="right", fontsize=cs.FS_TICK)
@@ -261,6 +270,11 @@ def draw_loss(fig, loss_by_target):
     ax.set_ylabel("丢包率 (%)", labelpad=8)
     ax.set_ylim(0, 100)
     cs.style_axes(ax, grid_axis="y")
+    if items:
+        worst_label, worst_v = items[0]
+        cs.set_heading(fig, "丢包率对比",
+                       "%d 个目标 · 最高 %s %g%%"
+                       % (len(items), worst_label, worst_v))
     _tight_layout_safe(fig)
     return fig
 
@@ -284,7 +298,9 @@ def draw_detail(fig, result):
                min(100.0, max(0.0, getattr(result, "loss_pct", 0.0) or 0.0)),
                max(0.0, getattr(result, "jitter", 0.0) or 0.0),
                max(0.0, getattr(result, "rtt_avg", 0.0) or 0.0)))
-    ax.set_title(text, fontsize=9, color=pal["text"])
+    ax.set_title(text, fontsize=9, color=pal["text"], loc="left",
+                 fontweight="bold")
+    cs.set_heading(fig, "Ping 目标详情", text)
     ax.set_xlabel("包序号")
     ax.set_ylabel("RTT (ms)", labelpad=8)
     _nonneg_ylim(ax, [p[1] for p in pts])

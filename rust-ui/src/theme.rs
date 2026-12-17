@@ -14,23 +14,30 @@ pub const ERR: egui::Color32 = egui::Color32::from_rgb(229, 112, 107);
 pub const WARN: egui::Color32 = egui::Color32::from_rgb(232, 184, 77);
 pub const INFO: egui::Color32 = egui::Color32::from_rgb(126, 168, 216);
 
-// 图表配色与 Python core/chart_style.py 同口径：Tableau 降饱和分类色，
-// 主色沉稳蓝、告警橙红降饱和、重置橙、零灰，不用纯红纯绿大色块。
-pub const CHART_PRIMARY: egui::Color32 = egui::Color32::from_rgb(78, 121, 167);
-pub const CHART_ALERT: egui::Color32 = egui::Color32::from_rgb(217, 106, 95);
-pub const CHART_RESET: egui::Color32 = egui::Color32::from_rgb(224, 138, 60);
-pub const CHART_ZERO: egui::Color32 = egui::Color32::from_rgb(182, 190, 201);
+// 图表配色与 Python core/chart_style.py 同口径：仪表盘风。
+// 排行前三名红/橙/黄突出，其余蓝；多线鲜明分类色（蓝/橙/绿/紫/红打头）；
+// 重置橙（靠「（重置）」文字与第 2 名区分）、零灰、严重丢包红。
+pub const CHART_PRIMARY: egui::Color32 = egui::Color32::from_rgb(59, 130, 246);
+pub const CHART_TOP: [egui::Color32; 3] = [
+    egui::Color32::from_rgb(220, 38, 38),
+    egui::Color32::from_rgb(249, 115, 22),
+    egui::Color32::from_rgb(245, 158, 11),
+];
+pub const CHART_ALERT: egui::Color32 = egui::Color32::from_rgb(220, 38, 38);
+pub const CHART_RESET: egui::Color32 = egui::Color32::from_rgb(249, 115, 22);
+pub const CHART_CUM: egui::Color32 = egui::Color32::from_rgb(249, 115, 22);
+pub const CHART_ZERO: egui::Color32 = egui::Color32::from_rgb(203, 213, 225);
 pub const CHART_SERIES: [egui::Color32; 10] = [
-    egui::Color32::from_rgb(78, 121, 167),
-    egui::Color32::from_rgb(242, 142, 43),
-    egui::Color32::from_rgb(225, 87, 89),
-    egui::Color32::from_rgb(118, 183, 178),
-    egui::Color32::from_rgb(89, 161, 79),
-    egui::Color32::from_rgb(237, 201, 72),
-    egui::Color32::from_rgb(176, 122, 161),
-    egui::Color32::from_rgb(255, 157, 167),
-    egui::Color32::from_rgb(156, 117, 95),
-    egui::Color32::from_rgb(186, 176, 172),
+    egui::Color32::from_rgb(37, 99, 235),
+    egui::Color32::from_rgb(249, 115, 22),
+    egui::Color32::from_rgb(22, 163, 74),
+    egui::Color32::from_rgb(147, 51, 234),
+    egui::Color32::from_rgb(220, 38, 38),
+    egui::Color32::from_rgb(8, 145, 178),
+    egui::Color32::from_rgb(219, 39, 119),
+    egui::Color32::from_rgb(217, 119, 6),
+    egui::Color32::from_rgb(79, 70, 229),
+    egui::Color32::from_rgb(101, 163, 13),
 ];
 
 const ACCENT_DARK: egui::Color32 = egui::Color32::from_rgb(240, 164, 92);   // 深色主题琥珀

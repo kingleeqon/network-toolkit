@@ -383,6 +383,18 @@ def _device_options(arg=None):
         return _OPT_MEMO[history_dir]["device_opts"]
 
 
+def _rank_subtitle(date, scope, values):
+    """排行图副标题：日期·范围·关键结论（算得出才写结论，不硬凑）。"""
+    parts = [str(date), scope]
+    pos = sorted([v for v in values if v > 0], reverse=True)
+    if len(pos) >= 2 and pos[1] > 0 and pos[0] / float(pos[1]) >= 2:
+        ratio = pos[0] / float(pos[1])
+        parts.append("第一名是第二名的 %s 倍"
+                     % (("%.0f" % ratio) if ratio >= 10
+                        else _trim_num("%.1f" % ratio)))
+    return " · ".join(parts)
+
+
 class CrcTrendTool(BaseTool):
     id = "crc_trend"
     name = "CRC趋势分析"
@@ -504,7 +516,11 @@ class CrcTrendTool(BaseTool):
             rank = ch.daily_rank(day, date=date, top_n=limit)
             if rank is not None and not rank.empty:
                 title = "%s 全局接口 CRC 差值排行 Top%d" % (date, len(rank))
-                fig = self._bar_figure(Figure, rank, top_n=limit, log_axis=log_axis)
+                fig = self._bar_figure(
+                    Figure, rank, top_n=limit, log_axis=log_axis,
+                    heading=("CRC 差值排行 Top%d" % len(rank),
+                             _rank_subtitle(date, "全局接口",
+                                            rank[ch._COL_DIFF].tolist())))
                 if fig is not None:
                     emit("chart", {"figure": fig, "title": title})
                     emitted += 1
@@ -526,7 +542,11 @@ class CrcTrendTool(BaseTool):
                     ctx.log("未发现连续 %d 天增长的接口" % need, level="WARN")
                 else:
                     title = "持续恶化接口（连续≥%d天增长）Top%d" % (need, len(worse))
-                    fig = self._worsen_figure(Figure, worse, log_axis=log_axis)
+                    fig = self._worsen_figure(
+                        Figure, worse, log_axis=log_axis,
+                        heading=("持续恶化接口 Top%d" % len(worse),
+                                 "连续≥%d天增长 · 累计增量最高 %s"
+                                 % (need, _cn_num(int(worse["累计增量"].max())))))
                     if fig is not None:
                         emit("chart", {"figure": fig, "title": title})
                         emitted += 1
@@ -539,7 +559,11 @@ class CrcTrendTool(BaseTool):
                 if rank is None or rank.empty:
                     continue
                 title = "%s 厂商 %s 接口 CRC 差值排行 Top%d" % (date, vendor, len(rank))
-                fig = self._bar_figure(Figure, rank, top_n=limit, log_axis=log_axis)
+                fig = self._bar_figure(
+                    Figure, rank, top_n=limit, log_axis=log_axis,
+                    heading=("CRC 差值排行 Top%d" % len(rank),
+                             _rank_subtitle(date, "厂商 %s" % vendor,
+                                            rank[ch._COL_DIFF].tolist())))
                 if fig is not None:
                     emit("chart", {"figure": fig, "title": title})
                     emitted += 1
@@ -553,7 +577,11 @@ class CrcTrendTool(BaseTool):
                 if rank is None or rank.empty:
                     continue
                 title = "%s 设备 %s 接口 CRC 差值排行 Top%d" % (date, dev, len(rank))
-                fig = self._bar_figure(Figure, rank, top_n=limit, log_axis=log_axis)
+                fig = self._bar_figure(
+                    Figure, rank, top_n=limit, log_axis=log_axis,
+                    heading=("CRC 差值排行 Top%d" % len(rank),
+                             _rank_subtitle(date, "设备 %s" % dev,
+                                            rank[ch._COL_DIFF].tolist())))
                 if fig is not None:
                     emit("chart", {"figure": fig, "title": title})
                     emitted += 1
@@ -654,7 +682,7 @@ class CrcTrendTool(BaseTool):
 
     # —— 图表构建（不绑定 canvas，线程安全）——
     @staticmethod
-    def _bar_figure(Figure, rank, top_n, log_axis=True):
+    def _bar_figure(Figure, rank, top_n, log_axis=True, heading=None):
         """单日接口差值排行条形图。rank 需含 设备名称/接口名称/CRC差值。"""
         if rank is None or rank.empty:
             return None
@@ -666,10 +694,10 @@ class CrcTrendTool(BaseTool):
                 for _, r in sub.iterrows()][::-1]
         return CrcTrendTool._draw_barh(
             Figure, rows, value_label="CRC差值", log_axis=log_axis,
-            hover_sub=lambda r: r["device"][:28])
+            hover_sub=lambda r: r["device"][:28], heading=heading)
 
     @staticmethod
-    def _worsen_figure(Figure, worse, log_axis=True):
+    def _worsen_figure(Figure, worse, log_axis=True, heading=None):
         """持续恶化接口排行：条长=累计增量，悬浮显示连续天数与最近差值。"""
         if worse is None or worse.empty:
             return None
@@ -682,10 +710,12 @@ class CrcTrendTool(BaseTool):
         return CrcTrendTool._draw_barh(
             Figure, rows, value_label="累计增量", log_axis=log_axis,
             hover_sub=lambda r: "%s\n连续 %d 天 · 最近 %d"
-                                % (r["device"][:26], r["days"], r["last"]))
+                                % (r["device"][:26], r["days"], r["last"]),
+            heading=heading)
 
     @staticmethod
-    def _draw_barh(Figure, rows, value_label, hover_sub=None, log_axis=True):
+    def _draw_barh(Figure, rows, value_label, hover_sub=None, log_axis=True,
+                   heading=None):
         """通用横向条形图：rows 已按显示顺序（下→上）排好。
 
         坐标口径（用户实测反馈后重做）：
@@ -713,10 +743,9 @@ class CrcTrendTool(BaseTool):
         fig = Figure(figsize=(5.2, 3.1), layout="constrained",
                      facecolor=pal["bg"])
         ax = fig.add_subplot(111)
-        # 整列沉稳蓝：排行本身已按大小排，纯红大柱只会刺眼；
-        # 颜色只表状态——重置橙、零灰
-        colors = [pal["primary"] if v > 0 else
-                  (pal["reset"] if v < 0 else pal["zero"]) for v in values]
+        # 仪表盘风：前三名红/橙/黄突出，其余蓝；重置橙+斜纹
+        # （与第 2 名同色，靠斜纹和「（重置）」文字区分），零灰
+        colors, rank_of = cs.rank_colors(values)
         from matplotlib.ticker import (FixedLocator, FuncFormatter,
                                        MaxNLocator, NullFormatter,
                                        NullLocator)
@@ -745,7 +774,9 @@ class CrcTrendTool(BaseTool):
                     linewidth=0.5, alpha=0.55)
             for i, (v, x) in enumerate(zip(values, logs)):
                 ax.text(x + 0.04, i, _cn_num(v), va="center", ha="left",
-                        fontsize=cs.FS_NOTE, color=pal["muted"], clip_on=False)
+                        fontsize=cs.FS_NOTE, color=pal["text"],
+                        fontweight="bold" if rank_of.get(i, 99) < 3 else "normal",
+                        clip_on=False)
         elif has_neg:
             # 负差值=计数器重置：symlog 显示负区，刻度含负数量级和 0
             ax.barh(range(len(labels)), values, color=colors, height=cs.BAR_HEIGHT)
@@ -771,7 +802,9 @@ class CrcTrendTool(BaseTool):
                 ax.text(v * 1.18 if v > 0 else (v * 1.18 if v < 0 else 1.2),
                         i, note, va="center",
                         ha="left" if v >= 0 else "right",
-                        fontsize=cs.FS_NOTE, color=pal["muted"], clip_on=False)
+                        fontsize=cs.FS_NOTE, color=pal["text"],
+                        fontweight="bold" if rank_of.get(i, 99) < 3 else "normal",
+                        clip_on=False)
         else:
             # 线性轴从 0 起：柱长比例真实，右界只留标注余量
             ax.barh(range(len(labels)), values, color=colors, height=cs.BAR_HEIGHT)
@@ -783,14 +816,24 @@ class CrcTrendTool(BaseTool):
             cs.style_axes(ax, grid_axis="x")
             for i, v in enumerate(values):
                 ax.text(v + hi_v * 0.015, i, _cn_num(v), va="center",
-                        ha="left", fontsize=7, color="#555555",
+                        ha="left", fontsize=cs.FS_NOTE, color=pal["text"],
+                        fontweight="bold" if rank_of.get(i, 99) < 3 else "normal",
                         clip_on=False)
+        for patch, v in zip(ax.patches, values):
+            if v < 0:
+                patch.set_hatch("///")
+                patch.set_edgecolor(pal["card"])
         ax.set_yticks(range(len(labels)))
         # 排名序号（rows 是下→上显示序，最后一行是第 1 名）
         labels = ["%d. %s" % (len(rows) - i, lab)
                   for i, lab in enumerate(labels)]
         ax.set_yticklabels(labels, fontsize=cs.FS_TICK, color=pal["text"])
+        for i, tick_label in enumerate(ax.get_yticklabels()):
+            if rank_of.get(i, 99) < 3:
+                tick_label.set_fontweight("bold")
         ax.set_xlabel(value_label + ("（对数坐标）" if use_log else ""))
+        if heading:
+            cs.set_heading(fig, heading[0], heading[1])
 
         items = []
         for r, lab in zip(rows, labels):
@@ -829,8 +872,12 @@ class CrcTrendTool(BaseTool):
         ax1 = fig.add_subplot(111)
         bar_colors = [pal["primary"] if v > 0 else
                       (pal["reset"] if v < 0 else pal["zero"]) for v in diff]
-        ax1.bar(xs, diff, width=cs.BAR_WIDTH, color=bar_colors, alpha=0.92,
-                label="每日差值")
+        bars = ax1.bar(xs, diff, width=cs.BAR_WIDTH, color=bar_colors,
+                       label="每日差值")
+        for patch, v in zip(bars, diff):
+            if v < 0:      # 重置柱斜纹，与橙色累计线/第2名色区分
+                patch.set_hatch("///")
+                patch.set_edgecolor(pal["card"])
         ax1.set_ylabel("每日差值（个）")
         cs.style_axes(ax1, grid_axis="y")
 
@@ -839,7 +886,7 @@ class CrcTrendTool(BaseTool):
         cum_plot = [float("nan") if v < 0 else float(c)
                     for v, c in zip(diff, cum)]
         ax2.plot(xs, cum_plot, marker="o", ms=cs.MARKER_SIZE,
-                 lw=cs.LINE_WIDTH, color=pal["alert"],
+                 lw=cs.LINE_WIDTH, color=pal["cum"],
                  label="区间累计增量")
         ax2.set_ylabel("区间累计增量（个）")
         cs.style_axes(ax2, grid_axis=None)
@@ -884,15 +931,19 @@ class CrcTrendTool(BaseTool):
             ax1.annotate(_cn_num(diff[-1]), (xs[-1], diff[-1]),
                          textcoords="offset points", xytext=(0, 5),
                          ha="center", fontsize=cs.FS_NOTE,
-                         color=pal["muted"])
+                         fontweight="bold", color=pal["text"])
             if diff[-1] >= 0:
                 ax2.annotate(_cn_num(cum[-1]), (xs[-1], cum[-1]),
                              textcoords="offset points", xytext=(0, -14),
                              ha="center", fontsize=cs.FS_NOTE,
-                             color=pal["alert"],
+                             fontweight="bold", color=pal["cum"],
                              bbox=dict(boxstyle="round,pad=0.25",
                                        facecolor=pal["bg"], alpha=0.85,
                                        edgecolor="none"))
+        cs.set_heading(fig, "CRC 走势",
+                       "%s / %s · %s ~ %s · 区间累计增量 %s"
+                       % (device, iface, dates[0], dates[-1],
+                          _cn_num(cum[-1] if cum else 0)))
         fig._ntk_hover = {
             "horizontal": False,
             "value_label": "CRC差值",
@@ -975,7 +1026,8 @@ class CrcTrendTool(BaseTool):
             placed.append(ey + dy / 72.0 * y_span / 3.0)
             ax.annotate(_cn_num(ey), (ex, ey),
                         textcoords="offset points", xytext=(4, dy),
-                        fontsize=cs.FS_NOTE, color=color)
+                        fontsize=cs.FS_NOTE, fontweight="bold",
+                        color=color)
         ticks = _tick_positions(len(dates), 3)
         ax.set_xticks(ticks)
         ax.set_xticklabels([dates[i][-5:] for i in ticks],
@@ -988,6 +1040,9 @@ class CrcTrendTool(BaseTool):
                            handlelength=1.4, handletextpad=0.4,
                            borderaxespad=0.1, labelspacing=0.35)
         cs.style_legend(legend)
+        cs.set_heading(fig, "多接口 CRC 走势对比",
+                       "%s · %d 个接口 · %s ~ %s"
+                       % (device, len(series), dates[0], dates[-1]))
         # 给 Rust UI 的结构化数据：以前没挂数据，对比图在 Rust 版直接消失
         fig._ntk_chart = {
             "kind": "line", "series": chart_series,

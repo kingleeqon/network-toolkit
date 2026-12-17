@@ -325,13 +325,13 @@ class ChartView(object):
         if not path:
             return
         try:
-            self._export(fig, path)
+            self._export(fig, path, rec.get("title"))
             Messagebox.show_info("已保存到：\n%s" % path, title="保存成功")
         except Exception as exc:
             Messagebox.show_error("保存失败：%s" % exc, title="保存失败")
 
     @staticmethod
-    def _export(fig, path):
+    def _export(fig, path, title=None):
         """导出图片：按目标像素宽反推 dpi，并先把悬浮提示框藏掉。
 
         原来固定 dpi=150 + bbox_inches="tight"，卡片只有 1.8 英寸宽，
@@ -339,6 +339,7 @@ class ChartView(object):
         提示框会被一起画进图片里。
         """
         hidden = []
+        artists = []
         try:
             for ax in fig.axes:
                 for t in ax.texts:
@@ -350,11 +351,22 @@ class ChartView(object):
             dpi = int(max(EXPORT_DPI, min(1200, EXPORT_TARGET_PX / fw)))
             if path.lower().endswith((".pdf", ".svg")):
                 dpi = EXPORT_DPI
-            # 不再用 bbox_inches="tight"：constrained_layout 已算好边距，
-            # 再 tight 一次会和布局引擎抢边距，且输出宽度不可控
+            # 导出补仪表盘风标题+副标题（GUI 卡片内不画，卡片头已有标题）；
+            # 标题在绘图区上方，必须 bbox_inches="tight" 才收得进图片。
             # 底色跟随图本身（深色主题导出深底，不再白底配浅字）
-            fig.savefig(path, dpi=dpi, facecolor=fig.get_facecolor())
+            heading = getattr(fig, "_ntk_heading", None)
+            if heading and heading[0]:
+                artists = cs.draw_export_heading(fig)
+            elif title:
+                artists = cs.draw_export_heading(fig, str(title), "")
+            fig.savefig(path, dpi=dpi, facecolor=fig.get_facecolor(),
+                        bbox_inches="tight", pad_inches=0.15)
         finally:
+            for artist in artists:
+                try:
+                    artist.remove()
+                except Exception:
+                    pass
             for t in hidden:
                 try:
                     t.set_visible(True)
@@ -378,7 +390,7 @@ class ChartView(object):
             name = self._safe_name(rec.get("title"), "chart_%02d" % i)
             path = os.path.join(target, "%02d_%s.png" % (i, name))
             try:
-                self._export(rec["figure"], path)
+                self._export(rec["figure"], path, rec.get("title"))
                 ok += 1
             except Exception:
                 failed += 1

@@ -79,7 +79,8 @@ class TestPingChartAxes(unittest.TestCase):
         ax = fig.axes[0]
         self.assertEqual(ax.get_ylim()[0], 0)
         self.assertEqual(ax.get_xlim()[0], 0)
-        self.assertNotIn("-", ax.get_title().split("丢包")[1])
+        # 仪表盘风标题左对齐加粗，统计行在左标题里
+        self.assertNotIn("-", ax.get_title(loc="left").split("丢包")[1])
 
 
 class TestPingParseClamp(unittest.TestCase):

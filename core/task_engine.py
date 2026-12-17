@@ -194,20 +194,25 @@ class TaskEngine:
             orig = fig.get_size_inches()
             # 卡片图标题在界面卡片头上，Figure 本身没画标题；
             # 导出 PNG 时补上，否则图片脱离文件名就不知道是什么图
-            sup = None
+            artists = []
             try:
                 if not fig._suptitle:
+                    # 仪表盘风完整版：左对齐大号加粗标题 + 灰色副标题；
+                    # 图自带 heading 用自带的，没有就用 payload 标题
                     from core import chart_style as cs
-                    sup = fig.suptitle(title, fontsize=12, y=1.04,
-                                       color=cs.palette()["text"])
+                    heading = getattr(fig, "_ntk_heading", None)
+                    if heading and heading[0]:
+                        artists = cs.draw_export_heading(fig)
+                    else:
+                        artists = cs.draw_export_heading(fig, title, "")
                 fig.set_size_inches(orig[0] * 2, orig[1] * 2)
                 fig.savefig(str(path), dpi=150, bbox_inches="tight",
                             pad_inches=0.15,
                             facecolor=fig.get_facecolor())
             finally:
                 fig.set_size_inches(orig[0], orig[1])
-                if sup is not None:
-                    sup.remove()
+                for artist in artists:
+                    artist.remove()
             rel = "charts/" + name
             self.chart_files.append(rel)
             return rel

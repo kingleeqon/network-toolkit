@@ -2098,7 +2098,8 @@ fn render_charts(ui: &mut egui::Ui, charts: &[ChartData], expanded: Option<usize
                 .inner_margin(egui::Margin::same(10.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.strong(&c.title);
+                        // 仪表盘风：标题左对齐大号加粗
+                        ui.label(egui::RichText::new(&c.title).size(15.0).strong());
                         if !c.key.is_empty() {
                             ui.label(egui::RichText::new(&c.key).small().weak());
                         }
@@ -2114,6 +2115,9 @@ fn render_charts(ui: &mut egui::Ui, charts: &[ChartData], expanded: Option<usize
                             *want_expand = Some(i);
                         }
                     });
+                    if !c.subtitle.is_empty() {
+                        ui.label(egui::RichText::new(&c.subtitle).small().weak());
+                    }
                     ui.separator();
                     let h = if is_expanded { 420.0 } else { 220.0 };
                     match c.kind.as_str() {
@@ -2182,7 +2186,7 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
                     egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
                         .name(&s.label)
                         .color(color_list[idx % color_list.len()])
-                        .width(1.8),
+                        .width(2.0),
                 );
             }
             // crc_trend 走势图里，每日 diff 之外我再补一条累计线
@@ -2192,8 +2196,8 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
                 plot_ui.line(
                     egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
                         .name(if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label })
-                        .color(crate::theme::CHART_ALERT)
-                        .width(1.8),
+                        .color(crate::theme::CHART_CUM)
+                        .width(2.0),
                 );
             }
         });
@@ -2249,8 +2253,9 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
         } else {
             (val.abs() / max_abs).min(1.0) as f32
         };
-        // 整列沉稳蓝，颜色只表状态：负差值橙（计数器重置，不是改善）、
-        // 零灰；丢包率按严重度着色（轻微橙、严重橙红）
+        // 仪表盘风：排行前三名红/橙/黄突出，其余蓝；负差值橙
+        // （计数器重置，靠「（重置）」文字与第 2 名区分）、零灰；
+        // 丢包率按严重度着色（轻微橙、严重红），不套 Top3
         let color = if is_loss {
             if val == 0.0 {
                 crate::theme::CHART_ZERO
@@ -2263,6 +2268,8 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
             crate::theme::CHART_RESET
         } else if val == 0.0 {
             crate::theme::CHART_ZERO
+        } else if c.horizontal && i < 3 {
+            crate::theme::CHART_TOP[i]
         } else {
             crate::theme::CHART_PRIMARY
         };
@@ -2301,7 +2308,8 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
             painter.text(
                 egui::pos2(fill.right() + 4.0, rect.center().y),
                 egui::Align2::LEFT_CENTER, val_text,
-                egui::FontId::proportional(11.0),
+                egui::FontId::proportional(
+                    if is_loss || (c.horizontal && i < 3 && val > 0.0) { 12.0 } else { 11.0 }),
                 ui.visuals().text_color());
             resp.on_hover_text(format!("{}：{}", label, fmt_num(val)));
             if !note.is_empty() && note_w > 40.0 {
@@ -2348,8 +2356,8 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
                 plot_ui.line(
                     egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
                         .name(if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label })
-                        .color(crate::theme::CHART_ALERT)
-                        .width(1.8),
+                        .color(crate::theme::CHART_CUM)
+                        .width(2.0),
                 );
             });
     }

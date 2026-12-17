@@ -263,6 +263,7 @@ pub struct DoneInfo {
 pub struct ChartData {
     #[serde(default)] pub kind: String,          // "bar" | "line"
     #[serde(default)] pub title: String,
+    #[serde(default)] pub subtitle: String, // 仪表盘风灰色副标题
     #[serde(default)] pub key: String,
     #[serde(default)] pub horizontal: bool,
     #[serde(default)] pub value_label: String,
