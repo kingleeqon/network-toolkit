@@ -39,15 +39,47 @@ def _tight_layout_safe(fig):
         pass
 
 
-def _integer_xaxis(ax):
+def _clamp_points(pts):
+    """序号与 RTT 都是非负量：负值/NaN 是解析异常，画图前钳到 0 并丢 NaN。"""
+    out = []
+    for pt in pts or []:
+        try:
+            x, y = float(pt[0]), float(pt[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if y != y or x != x:
+            continue
+        out.append((max(0.0, x), max(0.0, y)))
+    return out
+
+
+def _nonneg_ylim(ax, values):
+    """延迟/丢包等非负量的 y 轴下限钉 0。
+
+    自动定界在小延迟（回环 0.5ms）时会把下限拖到 -0.1 一带，
+    刻度出现负数，用户会以为测出了负延迟。全 0/单点/空数据
+    也给固定 0~1，不退化。
+    """
+    vals = [max(0.0, float(v)) for v in values if v == v]
+    hi = max(vals) if vals else 0.0
+    ax.set_ylim(0, hi * 1.15 if hi > 0 else 1.0)
+    try:
+        from matplotlib.ticker import MaxNLocator
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=5))
+    except Exception:
+        pass
+
+
+def _integer_xaxis(ax, xmax=0):
     """包序号必须是整数刻度：matplotlib 默认会挑 0/2.5/5/7.5 这种间隔，
     看起来像"0.5 个包"，用户看到会以为数据错了。"""
     try:
         from matplotlib.ticker import MaxNLocator, FormatStrFormatter
         ax.xaxis.set_major_locator(MaxNLocator(integer=True, nbins=10))
         ax.xaxis.set_major_formatter(FormatStrFormatter("%d"))
-        # MaxNLocator 会把范围往左扩一格（出现 -3 这种刻度），包序号从 0 起
-        ax.set_xlim(left=0)
+        # MaxNLocator 会把范围往左扩一格（出现 -3 这种刻度），包序号从 0 起；
+        # 单点/空数据右界至少 1，轴范围不退化
+        ax.set_xlim(0, max(1.0, float(xmax or 0)))
     except Exception:
         pass
 
@@ -123,13 +155,16 @@ def draw_latency(fig, raw):
     ax.clear()          # 同一 Axes 对象只清内容，对象本身不换 → hover/尺寸都不受影响
     has_data = False
     truncated = False
+    all_x, all_y = [], []
     for label, pts in series:
         if len(pts or []) > _MAX_POINTS:
             truncated = True
-        pts = _downsample(pts)
+        pts = _clamp_points(_downsample(pts))
         if not pts:
             continue
         has_data = True
+        all_x += [p[0] for p in pts]
+        all_y += [p[1] for p in pts]
         ax.plot([p[0] for p in pts], [p[1] for p in pts],
                 marker="o", markersize=2, linewidth=1.2, label=label)
     # 无回包的目标：只进图例，不画曲线（本来就没有点可画）
@@ -140,8 +175,7 @@ def draw_latency(fig, raw):
         # 底部一条红线：告诉用户"这几个目标全程没有回包"
         try:
             from matplotlib.transforms import blended_transform_factory
-            ax.autoscale_view()
-            y0 = ax.get_ylim()[0]
+            y0 = 0.0  # 无回包红线贴 0 轴，不贴自动定界的负下限
             trans = blended_transform_factory(ax.transAxes, ax.transData)
             ax.plot([0.0, 1.0], [y0, y0], transform=trans,
                     color=_NO_REPLY_COLOR, linewidth=1.2,
@@ -151,7 +185,8 @@ def draw_latency(fig, raw):
         has_data = True
     ax.set_xlabel("包序号")
     ax.set_ylabel("RTT (ms)", labelpad=8)
-    _integer_xaxis(ax)
+    _nonneg_ylim(ax, all_y)
+    _integer_xaxis(ax, max(all_x) if all_x else 0)
     title = "延迟走势%s" % ("（已降采样）" if truncated else "")
     if no_reply:
         # 图内也写一句：卡片标题在图外，用户盯着图看时更容易注意到少了曲线
@@ -182,12 +217,17 @@ def draw_loss(fig, loss_by_target):
     _setup_font()
     ax = _axes(fig)
     ax.clear()
-    items = sorted([(str(label), float(loss)) for label, loss in (loss_by_target or [])],
+    # 丢包率钳到 0~100：负丢包/超 100 都是统计异常，不画到轴外
+    items = sorted([(str(label), min(100.0, max(0.0, float(loss))))
+                    for label, loss in (loss_by_target or [])],
                    key=lambda kv: -kv[1])
     if items:
         ax.bar(range(len(items)), [v for _, v in items], color="#d9534f", alpha=0.85)
         ax.set_xticks(range(len(items)))
         ax.set_xticklabels([k for k, _ in items], rotation=30, ha="right", fontsize=8)
+        ax.set_xlim(-0.5, len(items) - 0.5)
+    else:
+        ax.set_xlim(0, 1)
     ax.set_ylabel("丢包率 (%)", labelpad=8)
     ax.set_ylim(0, 100)
     ax.set_title("丢包率对比")
@@ -201,19 +241,22 @@ def draw_detail(fig, result):
     _setup_font()
     ax = _axes(fig)
     ax.clear()
-    pts = _downsample(getattr(result, "series", []))
+    pts = _clamp_points(_downsample(getattr(result, "series", [])))
     if pts:
         ax.plot([p[0] for p in pts], [p[1] for p in pts], "o-",
                 color="#0e8ba8", markersize=3, linewidth=1.2)
     text = ("目标 %s | 发包 %d / 收包 %d | 丢包 %.1f%% | 抖动 %.1fms | 平均 %.1fms"
             % (getattr(getattr(result, "target", None), "ip", "-"),
-               getattr(result, "sent", 0), getattr(result, "received", 0),
-               getattr(result, "loss_pct", 0.0), getattr(result, "jitter", 0.0) or 0.0,
-               getattr(result, "rtt_avg", 0.0) or 0.0))
+               max(0, getattr(result, "sent", 0) or 0),
+               max(0, getattr(result, "received", 0) or 0),
+               min(100.0, max(0.0, getattr(result, "loss_pct", 0.0) or 0.0)),
+               max(0.0, getattr(result, "jitter", 0.0) or 0.0),
+               max(0.0, getattr(result, "rtt_avg", 0.0) or 0.0)))
     ax.set_title(text, fontsize=9)
     ax.set_xlabel("包序号")
     ax.set_ylabel("RTT (ms)", labelpad=8)
-    _integer_xaxis(ax)
+    _nonneg_ylim(ax, [p[1] for p in pts])
+    _integer_xaxis(ax, max([p[0] for p in pts]) if pts else 0)
     ax.grid(True, alpha=0.3)
     _tight_layout_safe(fig)
     return fig

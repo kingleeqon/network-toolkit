@@ -54,7 +54,7 @@ def parse_ping_rtts(text):
         value = float(m.group(2))
         if m.group(1) == "<" and value <= 1:
             value = 0.5
-        rtts.append(value)
+        rtts.append(max(0.0, value))  # 延迟不可能为负，异常值钳 0
     return rtts
 
 
@@ -254,8 +254,11 @@ def _round1(v):
 
 def summarize(result, series):
     """按 series [(seq, rtt_ms)] 回填统计口径（FR-205 §5.3）。"""
-    rtts = [float(r) for _, r in series if r is not None]
-    result.series = list(series)
+    # 统计回填前统一钳非负：负延迟/负抖动/负丢包进不了结果表和图表
+    clean = [(max(0, int(seq)), max(0.0, float(r)))
+             for seq, r in series if r is not None and float(r) == float(r)]
+    rtts = [r for _, r in clean]
+    result.series = clean
     result.received = len(rtts)
     result.sent = max(result.sent, result.received)
     if rtts:
@@ -267,8 +270,8 @@ def summarize(result, series):
     else:
         result.rtt_min = result.rtt_avg = result.rtt_max = None
         result.jitter = 0.0
-    result.loss_pct = _round1(
-        (result.sent - result.received) * 100.0 / result.sent) if result.sent else 0.0
+    result.loss_pct = _round1(min(100.0, max(0.0,
+        (result.sent - result.received) * 100.0 / result.sent))) if result.sent else 0.0
     result.verdict = _verdict(result)
 
 
@@ -440,7 +443,7 @@ class PythonPingEngine(BasePingEngine):
                     continue
                 ts = getattr(item, "time_elapsed", None)
                 if ts is not None:
-                    rtt = float(ts) * 1000.0
+                    rtt = max(0.0, float(ts) * 1000.0)
                     break
             if rtt is not None:
                 series.append((seq, rtt))

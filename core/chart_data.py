@@ -77,13 +77,16 @@ def _raw_to_data(raw: Any, title: str, key: str) -> Optional[Dict[str, Any]]:
                 label, pts = item
             except (TypeError, ValueError):
                 continue
-            points = [[_num(p[0]), _num(p[1])] for p in pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+            # 序号/延迟非负：负值是解析异常，钳 0 再给 Rust 画，
+            # 否则 egui 自动定界会把负刻度画出来
+            points = [[max(0, _num(p[0])), max(0, _num(p[1]))]
+                      for p in pts if isinstance(p, (list, tuple)) and len(p) >= 2]
             series.append({"label": str(label), "points": points})
         return {"kind": "line", "title": title, "series": series,
                 "x_label": "序号", "y_label": "RTT(ms)", "no_reply": [str(x) for x in no_reply]}
     # 丢包率就是一串 (label, 百分比)，我按百分比从高到低排
     if key == "ping_loss" or (isinstance(raw, list) and raw and isinstance(raw[0], (list, tuple)) and len(raw[0]) == 2):
-        pairs = [(str(a), _num(b)) for a, b in raw]
+        pairs = [(str(a), min(100, max(0, _num(b)))) for a, b in raw]
         pairs.sort(key=lambda kv: -kv[1])
         return {"kind": "bar", "title": title, "horizontal": True,
                 "value_label": "丢包率(%)",
@@ -92,7 +95,8 @@ def _raw_to_data(raw: Any, title: str, key: str) -> Optional[Dict[str, Any]]:
     # 详情这张是 PingResult 对象，我直接从它的 series 里取点
     series_attr = getattr(raw, "series", None)
     if series_attr is not None:
-        points = [[_num(p[0]), _num(p[1])] for p in series_attr if isinstance(p, (list, tuple)) and len(p) >= 2]
+        points = [[max(0, _num(p[0])), max(0, _num(p[1]))]
+                  for p in series_attr if isinstance(p, (list, tuple)) and len(p) >= 2]
         target = getattr(raw, "target", None)
         label = str(getattr(raw, "label", "")
                     or getattr(target, "label", "")

@@ -2175,7 +2175,11 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
         .allow_zoom(true)
         .allow_scroll(true);
     if all_nonneg {
-        plot = plot.include_y(0.0);
+        // include_y(0) 只保证 0 在范围内，默认边距还会把下限拖到负数区
+        // 画出负刻度（Ping 延迟图实测）；边距清零 + 双轴含 0 才钉死下限。
+        // x 轴同理：包序号/日期序号从 0 起，不出现负序号刻度。
+        plot = plot.include_y(0.0).include_x(0.0)
+            .set_margin_fraction(egui::vec2(0.0, 0.0));
     }
     plot
         .show(ui, |plot_ui| {
@@ -2245,8 +2249,11 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
     } else {
         Vec::new()
     };
+    let is_loss = vl.contains("丢包率");
     for (i, label) in c.labels.iter().enumerate() {
-        let val = c.values.get(i).copied().unwrap_or(0.0);
+        let raw_val = c.values.get(i).copied().unwrap_or(0.0);
+        // 丢包率钳 0~100 且负值不是「计数器重置」，那是 CRC 差值才有的语义
+        let val = if is_loss { raw_val.clamp(0.0, 100.0) } else { raw_val };
         let note = c.notes.get(i).cloned().unwrap_or_default();
         let frac = if use_log {
             ((1.0 + val.abs()).log10() / (1.0 + max_abs).log10()).min(1.0) as f32
@@ -2288,7 +2295,7 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
             let fill = egui::Rect::from_min_size(rect.min,
                 egui::vec2(rect.width() * frac, rect.height()));
             painter.rect_filled(fill, egui::Rounding::same(3.0), color);
-            let val_text = if val < 0.0 {
+            let val_text = if val < 0.0 && !is_loss {
                 format!("{}（重置）", fmt_num_cn(val))
             } else {
                 fmt_num_cn(val)
@@ -2330,11 +2337,15 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
         )).small().weak());
         let pts: Vec<[f64; 2]> = c.secondary.iter().enumerate()
             .map(|(i, v)| [i as f64, *v]).collect();
+        // 累计是非负量：下限钉 0 + 边距清零，自动定界不许拖出负刻度
         egui_plot::Plot::new(format!("plot_bar2_{}", c.key))
             .height(160.0)
             .legend(egui_plot::Legend::default())
             .x_axis_label("日期序号")
             .y_axis_label(if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label })
+            .include_y(0.0)
+            .include_x(0.0)
+            .set_margin_fraction(egui::vec2(0.0, 0.0))
             .show(ui, |plot_ui| {
                 plot_ui.line(
                     egui_plot::Line::new(egui_plot::PlotPoints::new(pts))

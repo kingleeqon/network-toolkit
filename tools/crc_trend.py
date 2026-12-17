@@ -818,7 +818,7 @@ class CrcTrendTool(BaseTool):
         ax2 = ax1.twinx()
         # 累计线在重置日断开：计数器清零后绝对值跳水是重置假象，
         # 连成斜线会误读成 CRC 在下降；断开+标注才诚实
-        today_plot = [float("nan") if v < 0 else t
+        today_plot = [float("nan") if (v < 0 or t < 0) else t
                       for v, t in zip(diff, today)]
         ax2.plot(xs, today_plot, marker="s", ms=3.5, lw=1.6,
                  color="#3498db", label="CRC累计")
@@ -841,11 +841,9 @@ class CrcTrendTool(BaseTool):
         d_lo, d_hi = min(diff), max(diff)
         ax1.set_ylim(0 if d_lo >= 0 else d_lo * 1.25,
                      d_hi * 1.18 if d_hi > 0 else 1)
-        t_vals = [t for t in today if t == t]
-        if t_vals and min(t_vals) >= 0:
-            ax2.set_ylim(0, max(t_vals) * 1.18 if max(t_vals) > 0 else 1)
-        else:
-            _ensure_span(ax2, "y")
+        # 累计值是非负量：右轴下限永远钉 0，异常负累计已断线不画
+        t_vals = [t for t in today if t == t and t >= 0]
+        ax2.set_ylim(0, max(t_vals) * 1.18 if t_vals and max(t_vals) > 0 else 1)
         for x, v in zip(xs, diff):
             if v < 0:
                 ax1.annotate("重置", (x, v), textcoords="offset points",
@@ -933,14 +931,18 @@ class CrcTrendTool(BaseTool):
                  for y in tr[ch._COL_DIFF].tolist()]
         if all_y and min(all_y) >= 0:
             ax.set_ylim(0, max(all_y) * 1.18 if max(all_y) > 0 else 1)
+        elif all_y:
+            # 真有负差值（重置）才显示负区，上下界都钉死不靠自动定界
+            ax.set_ylim(min(all_y) * 1.25,
+                        max(all_y) * 1.18 if max(all_y) > 0 else 1)
+        else:
+            ax.set_ylim(0, 1)
         ax.grid(alpha=0.3, axis="y")
         ax.axhline(0, color="#888888", lw=0.6, ls="--", alpha=0.7)
         ticks = _tick_positions(len(dates), 3)
         ax.set_xticks(ticks)
         ax.set_xticklabels([dates[i][-5:] for i in ticks], fontsize=7)
         ax.tick_params(axis="y", labelsize=7)
-        if not all_y or min(all_y) < 0:
-            _ensure_span(ax, "y")
         ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
         ax.yaxis.set_major_formatter(FuncFormatter(_cn_num))
         # 图例单列放在坐标区左上：接口名横排 3 个就要 300px+，
