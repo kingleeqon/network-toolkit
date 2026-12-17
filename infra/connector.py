@@ -6,6 +6,7 @@
 第三方库均为可选依赖，缺失时抛 DependencyMissing（由异常映射归类）。
 """
 import logging
+import os
 import re
 import socket
 import time
@@ -51,12 +52,55 @@ class Session(object):
 
 
 def _decode(data):
-    for enc in ("utf-8", "gbk", "latin-1"):
-        try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("utf-8", errors="replace")
+    from core.textio import decode_bytes
+    return decode_bytes(data)
+
+
+def host_key_policy_name():
+    """SSH host key 策略（S11）：环境变量 NETWORK_TOOLKIT_HOST_KEY_POLICY。
+
+    - tofu（默认）：首次连接记录指纹到 app 数据目录 known_hosts，
+      之后密钥变更直接拒绝（防中间人/设备被替换）。首次连接行为与
+      以前 AutoAdd 一致，不破坏现场用法。
+    - strict：只接受 known_hosts 里已有的主机，未知直接拒绝。
+    - auto：旧行为，无条件信任（不推荐，仅排障时临时用）。
+    """
+    name = os.environ.get("NETWORK_TOOLKIT_HOST_KEY_POLICY", "tofu").strip().lower()
+    return name if name in ("tofu", "strict", "auto") else "tofu"
+
+
+def _known_hosts_path():
+    from core.result_writer import app_data_dir
+    return app_data_dir() / "known_hosts"
+
+
+def _apply_host_key_policy(client, paramiko):
+    policy = host_key_policy_name()
+    if policy == "auto":
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        return policy
+    path = _known_hosts_path()
+    try:
+        if path.is_file():
+            client.load_host_keys(str(path))
+    except Exception as exc:
+        logger.warning("known_hosts 读取失败（%s）：%s", path, exc)
+    if policy == "strict":
+        client.set_missing_host_key_policy(paramiko.RejectPolicy())
+    else:  # tofu：未知主机记录、已记录主机密钥变更由 paramiko 拒绝
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    return policy
+
+
+def _save_host_keys(client):
+    if host_key_policy_name() != "tofu":
+        return
+    try:
+        path = _known_hosts_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        client.save_host_keys(str(path))
+    except Exception as exc:
+        logger.warning("known_hosts 保存失败：%s", exc)
 
 
 class NetmikoSession(Session):
@@ -132,7 +176,7 @@ class ParamikoSession(Session):
             raise DependencyMissing("未安装 paramiko，请执行 pip install 'paramiko>=3.0,<4.0'")
         self.paging = paging
         self.client = paramiko.SSHClient()
-        self.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        _apply_host_key_policy(self.client, paramiko)
         self.client.connect(
             hostname=device.ip,
             port=device.port or 22,
@@ -142,6 +186,7 @@ class ParamikoSession(Session):
             look_for_keys=False,
             allow_agent=False,
         )
+        _save_host_keys(self.client)
         self.shell = self.client.invoke_shell()
         self.shell.settimeout(timeout)
         time.sleep(0.3)
@@ -224,6 +269,8 @@ class ParamikoSession(Session):
         idle_until = None
         prompt_seen = False
         pages = 0
+        complete = False
+        closed = False
         while time.time() < deadline:
             try:
                 if not self.shell.recv_ready():
@@ -239,16 +286,19 @@ class ParamikoSession(Session):
                         idle_until = None
                         time.sleep(0.2)
                         continue
+                    complete = prompt_seen and not end_marker
                     break
 
                 chunk = self.shell.recv(65535)
                 if not chunk:
+                    closed = True
                     break
                 buffer += chunk
                 text = _decode(buffer)
 
                 # 结束标记（烽火配置以 !end 收尾）：命中即算读全
                 if end_marker and end_marker in text:
+                    complete = True
                     break
 
                 # 分页提示：回一个空格继续读
@@ -269,9 +319,25 @@ class ParamikoSession(Session):
             except socket.timeout:
                 if not self.shell.recv_ready():
                     break
-            except Exception:
-                break
+            except Exception as exc:
+                # 读一半通道异常：半截回显不能当成功返回（S11）
+                raise ConnectionError(
+                    "读取设备回显时通道异常，已收到 %d 字节（不完整）：%s"
+                    % (len(buffer), exc))
             time.sleep(self.POLL_INTERVAL)
+        self.last_read_complete = complete
+        if end_marker and not complete:
+            # 指定了结束标记却没读到 = 配置确定不完整，明确失败
+            # 而不是把半截配置当成功落盘
+            raise TimeoutError(
+                "未读到结束标记 %s（已收到 %d 字节），回显不完整"
+                % (end_marker, len(buffer)))
+        if closed and not prompt_seen and buffer:
+            raise ConnectionError(
+                "设备在回显完整前断开连接（已收到 %d 字节）" % len(buffer))
+        if not complete and buffer:
+            logger.warning("回显可能不完整（未见提示符收尾，%d 字节）",
+                           len(buffer))
         return _decode(buffer)
 
     def disconnect(self):
@@ -284,6 +350,8 @@ class ParamikoSession(Session):
 class TelnetSession(Session):
     """Telnet 通道（标准库 telnetlib；Python 3.13 起移除，需 telnetlib3）。"""
 
+    IDLE_WAIT = 0.8
+
     def __init__(self, device, credential, timeout=30, paging=""):
         try:
             import telnetlib
@@ -293,21 +361,75 @@ class TelnetSession(Session):
         self.tn = telnetlib.Telnet(device.ip, device.port or 23, timeout=timeout)
         self._expect_login(credential, timeout)
 
+    @staticmethod
+    def _encode(text):
+        # Telnet 老设备按 GBK 字节走；纯 ASCII 时与 ascii 编码一致。
+        # 以前 encode("ascii") 遇到中文用户名/密码直接崩。
+        return str(text or "").encode("gb18030", errors="replace")
+
     def _expect_login(self, credential, timeout):
+        from core.errors import CredentialError
         self.tn.read_until(b"ogin: ", timeout=timeout)
-        self.tn.write(credential.username.encode("ascii") + b"\n")
+        self.tn.write(self._encode(credential.username) + b"\n")
         if credential.secret:
             self.tn.read_until(b"assword: ", timeout=timeout)
-            self.tn.write(credential.secret.encode("ascii") + b"\n")
+            self.tn.write(self._encode(credential.secret) + b"\n")
         time.sleep(0.3)
+        # 登录结果要验：以前密码错也当登录成功，后续命令回显全是登录提示
+        try:
+            data = self.tn.read_very_eager()
+        except Exception:
+            data = b""
+        text = _decode(data).lower()
+        if any(w in text for w in ("login incorrect", "authentication failed",
+                                   "access denied", "登录失败", "密码错误")):
+            raise CredentialError("Telnet 登录失败（用户名或密码错误）")
+        self._login_banner = _decode(data)
 
-    def send(self, cmd, timeout=30):
-        self.tn.write(cmd.encode("ascii") + b"\n")
-        data = self.tn.read_until(b"#", timeout=timeout)
-        text = _decode(data)
-        if self.paging and self.paging in text[-200:]:
-            self.tn.write(b" ")
-            text += _decode(self.tn.read_until(b"#", timeout=timeout))
+    def send(self, cmd, timeout=30, end_marker=None):
+        """读到结束标记/提示符行尾/静默为止；分页提示反复回空格。
+
+        以前 read_until(b"#") 在输出里第一个 # 就停（接口描述含 # 必截断），
+        且分页只处理一次。
+        """
+        self.tn.write(self._encode(cmd) + b"\n")
+        buffer = b""
+        deadline = time.time() + timeout
+        last_data = time.time()
+        while time.time() < deadline:
+            try:
+                chunk = self.tn.read_very_eager()
+            except EOFError:
+                break
+            if chunk:
+                buffer += chunk
+                last_data = time.time()
+                text = _decode(buffer)
+                if end_marker and end_marker in text:
+                    break
+                tail = text[-300:]
+                if self.paging and tail.rstrip().endswith(self.paging):
+                    self.tn.write(b" ")
+                    continue
+                lines = text.rstrip().splitlines()
+                if lines and _PROMPT_RE.search(lines[-1]) \
+                        and time.time() - last_data >= 0:
+                    # 见提示符后等一小段静默确认没有后续数据
+                    time.sleep(0.2)
+                    more = self.tn.read_very_eager()
+                    if not more:
+                        break
+                    buffer += more
+                    last_data = time.time()
+            else:
+                if buffer and time.time() - last_data >= self.IDLE_WAIT:
+                    break
+                time.sleep(0.1)
+        text = _decode(buffer)
+        if end_marker and end_marker not in text:
+            raise TimeoutError(
+                "Telnet 未读到结束标记 %s（已收到 %d 字节），回显不完整"
+                % (end_marker, len(buffer)))
         return text
 
     def disconnect(self):
