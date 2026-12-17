@@ -16,7 +16,8 @@ Figure 上重画，由 ChartView 原地 `draw_idle()`。不要每帧新建 Figur
 降采样：单目标最多 _MAX_POINTS 点，防止 3600s/100ms 产生 36000 点拖垮渲染。
 """
 # matplotlib 中文字体（按可用性降级）
-_CN_FONTS = ["Microsoft YaHei", "SimHei", "SimSun", "KaiTi", "DengXian"]
+_CN_FONTS = ["Microsoft YaHei", "SimHei", "SimSun", "KaiTi", "DengXian",
+             "Noto Sans CJK SC", "Noto Serif CJK SC", "WenQuanYi Micro Hei"]
 _MAX_POINTS = 500
 # 多目标时最多画几条线/几根柱（图例和颜色循环都撑不住更多）
 MAX_LEGEND = 6            # 图例最多 6 条 + 省略号（多了会撑出图表底部）
@@ -98,12 +99,23 @@ def _split_latency(raw):
 
 def _setup_font():
     import matplotlib
+    from matplotlib import font_manager
+    available = set(f.name for f in font_manager.fontManager.ttflist)
     for name in _CN_FONTS:
-        try:
+        if name in available:
             matplotlib.rcParams["font.sans-serif"] = [name]
             break
-        except Exception:
-            continue
+    else:
+        for f in font_manager.findSystemFonts():
+            low = f.lower()
+            if "cjk" in low or "wqy" in low or "hei" in low:
+                try:
+                    font_manager.fontManager.addfont(f)
+                    matplotlib.rcParams["font.sans-serif"] = [
+                        font_manager.FontProperties(fname=f).get_name()]
+                    break
+                except Exception:
+                    continue
     try:
         matplotlib.rcParams["axes.unicode_minus"] = False
     except Exception:
