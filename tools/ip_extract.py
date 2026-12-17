@@ -35,9 +35,8 @@ def _read_config(path):
 class IpExtractTool(BaseTool):
     id = "ip_extract"
     name = "接口IP/管理口提取"
-    version = "1.0.0"
+    version = "1.1.0"
     category = "解析类"
-    wip = True  # 功能还在开发中
     description = "离线解析设备配置文件，提取接口IP/CIDR、VRRP网关或管理口/环回口地址，导出 Excel"
 
     params = [
@@ -54,7 +53,9 @@ class IpExtractTool(BaseTool):
     # 离线解析：0 行说明没解析出任何东西，必须判失败而不是报成功
     empty_result_ok = False
 
-    result_columns = ["设备名", "厂商", "接口", "地址段", "网关", "IP版本", "网关类型", "状态", "失败原因"]
+    # 相对路径列：递归目录下同名配置文件靠它区分，不再只用 stem 撞名
+    result_columns = ["设备名", "相对路径", "厂商", "接口", "地址段", "网关",
+                      "IP版本", "网关类型", "状态", "失败原因"]
 
     def run(self, params, ctx, emit):
         folder = Path(params.get("folder") or "")
@@ -64,9 +65,13 @@ class IpExtractTool(BaseTool):
         if not folder.is_dir():
             raise ConfigError("配置文件目录不存在：%s" % (folder or "(空)"))
 
+        # 排除 _backup（本工具备份）与 output（历史结果）子目录，
+        # 否则备份/旧产物会被当配置重复解析
         files = sorted(
             (p for p in folder.rglob("*")
-             if p.is_file() and p.suffix.lower() in CONFIG_EXTS),
+             if p.is_file() and p.suffix.lower() in CONFIG_EXTS
+             and "_backup" not in p.relative_to(folder).parts[:-1]
+             and "output" not in p.relative_to(folder).parts[:-1]),
             key=lambda p: str(p).lower())
         if not files:
             raise ConfigError("目录下未找到配置文件（%s）：%s"
@@ -78,29 +83,42 @@ class IpExtractTool(BaseTool):
             """返回 [(row, status), ...]，单文件多行。"""
             content = _read_config(path)
             device_name = path.stem
+            try:
+                rel = str(path.relative_to(folder))
+            except ValueError:
+                rel = path.name
             vendor = detect_vendor(content)
 
             if mode == "接口地址":
                 rows = []
                 for cfg in extract_interface_ips(content, vendor):
                     rows.append(([
-                        device_name, vendor.upper(), cfg["interface"], cfg["cidr"],
+                        device_name, rel, vendor.upper(), cfg["interface"], cfg["cidr"],
                         cfg["gateway"], "IPv%d" % cfg["version"],
                         "VRRP虚拟IP" if cfg["has_vrrp"] else "接口IP", "成功", "",
                     ], "OK"))
                 if not rows:
-                    rows.append(([device_name, vendor.upper(), "", "", "", "", "",
+                    rows.append(([device_name, rel, vendor.upper(), "", "", "", "", "",
                                   "部分成功", "未提取到接口地址"], "PARTIAL_OK"))
                 return rows
             result = extract_mgmt_loopback(content)
-            mgmt = "; ".join(result["管理地址"]) or "未找到"
-            loop = "; ".join(result["环回口地址"]) or "未找到"
-            found = mgmt != "未找到" or loop != "未找到"
-            # 管理/环回模式复用列：接口列放「管理地址」，地址段放「环回口地址」
-            return [([device_name, result["vendor"].upper(), "管理地址", mgmt,
-                      loop, "", "", "成功" if found else "部分成功",
-                      "" if found else "管理口与环回口均未找到"],
-                     "OK" if found else "PARTIAL_OK")]
+            # 管理口与环回口各占一行，列义与接口地址模式一致：
+            # 接口=类别，地址段=地址，网关类型标明地址类别。
+            # 以前两类地址塞进「接口/地址段/网关」三列复用，列义混乱。
+            rows = []
+            for label, addrs in (("管理口", result["管理地址"]),
+                                 ("环回口", result["环回口地址"])):
+                if addrs:
+                    for addr in addrs:
+                        rows.append(([device_name, rel, result["vendor"].upper(),
+                                      label, addr, "", "", label + "地址",
+                                      "成功", ""], "OK"))
+                else:
+                    rows.append(([device_name, rel, result["vendor"].upper(),
+                                  label, "未找到", "", "", label + "地址",
+                                  "部分成功", "未找到%s地址" % label],
+                                 "PARTIAL_OK"))
+            return rows
 
         all_rows = []
         for i, path in enumerate(files, 1):
@@ -113,7 +131,11 @@ class IpExtractTool(BaseTool):
                 out = worker(path)
             except Exception as e:
                 ctx.log("%s 解析失败: %s" % (path.name, e), level="WARN")
-                out = [([path.stem, "", "", "", "", "", "", "失败", str(e)],
+                try:
+                    rel = str(path.relative_to(folder))
+                except ValueError:
+                    rel = path.name
+                out = [([path.stem, rel, "", "", "", "", "", "", "失败", str(e)],
                         "FAIL_PARSE")]
             # 先 emit 再落盘：导出环节出任何问题，已解析行都不会丢
             for row, status in out:

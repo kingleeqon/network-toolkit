@@ -22,12 +22,17 @@ _DEVICE_TYPE_MARKERS = [
 ]
 
 # 阶段二：泛化特征关键词（正文兜底，仅当阶段一未命中时使用）
+# 匹配时正文与关键词都转小写（以前只转关键词，正文大写 HUAWEI/COMWARE
+# 匹配不到）；fiberhome/dptech 也补进阶段二，不再只能靠文件头标识。
+# 顺序：dptech/fiberhome 在前，避免其正文偶含通用词被误判（与阶段一一致）。
 _VENDOR_KEYWORDS = [
-    ("huawei", ("huawei", "Huawei", "VRP", "MEth", "Vlanif")),
-    ("h3c", ("h3c", "H3C", "Comware", "Vlan-interface")),
-    ("cisco", ("cisco", "Cisco", "IOS")),
-    ("ruijie", ("ruijie", "Ruijie", "RGOS")),
-    ("zte", ("zte", "ZTE", "mgmt_eth", "ZXR10")),
+    ("dptech", ("dptech", "dptech firewall")),
+    ("fiberhome", ("fiberhome",)),
+    ("huawei", ("huawei", "vrp", "meth", "vlanif")),
+    ("h3c", ("h3c", "comware", "vlan-interface")),
+    ("cisco", ("cisco", "ios")),
+    ("ruijie", ("ruijie", "rgos")),
+    ("zte", ("zte", "mgmt_eth", "zxr10")),
 ]
 
 
@@ -46,10 +51,11 @@ def detect_vendor(content):
             if m.lower() in head:
                 return vendor
 
-    # 阶段二：泛化关键词
+    # 阶段二：泛化关键词（正文同样转小写再比）
+    body = text[:5000].lower()
     for vendor, keywords in _VENDOR_KEYWORDS:
         for kw in keywords:
-            if kw.lower() in text[:5000]:
+            if kw.lower() in body:
                 return vendor
     return "unknown"
 
@@ -64,7 +70,9 @@ _MGMT_IFACE_PATTERNS = {
         r"interface\s+Eth-Trunk\d+.*[Mm]anagement",
         r"interface\s+Vlanif\d+.*[Mm]anagement",
     ],
-    "zte": [r"interface\s+mgmt_eth", r"interface\s+GEI_\d+/\d+/\d+"],
+    # 注意：中兴 GEI_ 是普通业务口，不能当管理口（以前误判，业务地址
+    # 会混进管理地址）；管理口只认 mgmt_eth。
+    "zte": [r"interface\s+mgmt_eth"],
     "h3c": [
         r"interface\s+M-GigabitEthernet\d+/\d+/\d+",
         r"interface\s+Vlan-interface\d+.*[Mm]anagement",
@@ -73,10 +81,17 @@ _MGMT_IFACE_PATTERNS = {
         r"interface\s+Mgmt\s+0",
         r"interface\s+VLAN\s+\d+.*[Mm]anagement",
     ],
+    "cisco": [
+        r"interface\s+Management\d+",
+        r"interface\s+MgmtEth\d+",
+    ],
+    "fiberhome": [r"interface\s+[Mm]gmt", r"interface\s+Management\d*"],
+    "dptech": [r"interface\s+[Mm]gmt", r"interface\s+Management\d*"],
+    # unknown 不再把任意 Vlan 接口当管理口（误报）；只认名字带管理含义的
     "unknown": [
         r"interface\s+[Mm]anagement\d*",
         r"interface\s+[Mm]gmt\d*",
-        r"interface\s+[Vv]lan\d*",
+        r"interface\s+[Vv]lan\S*.*[Mm]anagement",
     ],
 }
 _LOOPBACK_IFACE_PATTERNS = {
@@ -84,6 +99,9 @@ _LOOPBACK_IFACE_PATTERNS = {
     "zte": [r"interface\s+loopback\d+", r"interface\s+LoopBack\d+"],
     "h3c": [r"interface\s+LoopBack\d+"],
     "ruijie": [r"interface\s+Loopback\s+\d+"],
+    "cisco": [r"interface\s+Loopback\d+"],
+    "fiberhome": [r"interface\s+[Ll]oopback\d*"],
+    "dptech": [r"interface\s+[Ll]oopback\d*"],
     "unknown": [r"interface\s+[Ll]oopback\d*", r"interface\s+[Ll]o\d*"],
 }
 
@@ -92,6 +110,26 @@ _IP_ADDR_PATTERNS = [
     r"ip\s+address\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+)",
     r"ip\s+address\s+(\d+\.\d+\.\d+\.\d+)",
 ]
+
+
+def _valid_ipv4(text):
+    """点分四段且每段 0-255（正则 \\d{1,3} 会放过 999.1.1.1）。"""
+    parts = str(text or "").split(".")
+    if len(parts) != 4:
+        return False
+    for part in parts:
+        if not part.isdigit() or not 0 <= int(part) <= 255:
+            return False
+    return True
+
+
+def _valid_ipv6(text):
+    import ipaddress
+    try:
+        ipaddress.IPv6Address(str(text).strip())
+        return True
+    except Exception:
+        return False
 
 
 def extract_mgmt_loopback(content):
@@ -125,6 +163,8 @@ def _extract_addresses(content, iface_patterns):
                 m = re.search(p, s)
                 if m:
                     ip = m.group(1)
+                    if not _valid_ipv4(ip):
+                        break
                     if len(m.groups()) > 1 and m.group(2):
                         mask = m.group(2)
                         if mask.isdigit() and 0 <= int(mask) <= 32:
@@ -149,15 +189,25 @@ _INTERFACE_LINE = {
     "cisco": r"^interface\s+(?P<if_name>\S+)",
     "ruijie": r"^interface\s+(?P<if_name>\S+)",
     "zte": r"^interface\s+(?P<if_name>\S+)",
+    "fiberhome": r"^interface\s+(?P<if_name>\S+)",
+    "dptech": r"^interface\s+(?P<if_name>\S+)",
 }
-_IPV4_PATTERN = r"ip\s+address\s+(?P<ip>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\s+(?P<mask>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})"
-_IPV6_PATTERN = r"ipv6\s+address\s+(?P<ipv6>[\da-fA-F:]+)/?(?P<prefix>\d{1,3})?"
+# IPv4 三种写法：点分掩码 / 斜杠前缀 / 空格前缀（ip address 10.0.0.1 24）
+_IPV4_PATTERN = (
+    r"ip\s+address\s+(?P<ip>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})"
+    r"(?:\s+(?P<mask>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})"
+    r"|/(?P<prefix>\d{1,2})|\s+(?P<prefix2>\d{1,2})\b)"
+)
+# IPv6 必须含冒号，避免把 ipv6 address dhcp 的首字母等伪地址匹配进来
+_IPV6_PATTERN = r"ipv6\s+address\s+(?P<ipv6>[0-9a-fA-F]*:[0-9a-fA-F:]+)(?:/(?P<prefix>\d{1,3}))?"
 _VRRP_VIP = {
     "huawei": r"vrrp\s+vrid\s+\d+\s+virtual-ip\s+(?P<vip>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})",
     "h3c": r"vrrp\s+vrid\s+\d+\s+virtual-ip\s+(?P<vip>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})",
     "cisco": r"vrrp\s+\d+\s+ip\s+(?P<vip>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})",
     "ruijie": r"vrrp\s+\d+\s+ip\s+(?P<vip>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})",
     "zte": r"vrrp\s+\d+\s+ip\s+(?P<vip>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})",
+    "fiberhome": r"vrrp\s+(?:vrid\s+)?\d+\s+(?:virtual-ip|ip)\s+(?P<vip>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})",
+    "dptech": r"vrrp\s+(?:vrid\s+)?\d+\s+(?:virtual-ip|ip)\s+(?P<vip>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})",
 }
 _VLAN_HINT = r"Vlanif|Vlan-interface|VLAN"
 
@@ -173,7 +223,9 @@ def extract_interface_ips(content, vendor=None):
 
     from infra.ip_utils import mask_to_cidr
 
-    # 先按接口切块（块：接口行之后到下一个接口行之前）
+    # 先按接口切块（块：接口行之后到下一个接口行或块终止符之前）。
+    # 终止符 # / ! / return / quit 必须断块：否则最后一块会吞入后续
+    # 全局配置（如静态路由、SNMP）里的 ip address，误报到该接口名下。
     blocks = {}  # iface_name -> [lines]
     order = []
     current_iface = None
@@ -186,59 +238,85 @@ def extract_interface_ips(content, vendor=None):
                 blocks[current_iface] = []
                 order.append(current_iface)
             continue
+        if line in ("#", "!") or line.lower() in ("return", "quit", "exit"):
+            current_iface = None
+            continue
         if current_iface:
             blocks[current_iface].append(line)
 
     results = []
     for iface in order:
         block_lines = blocks[iface]
-        # 先在整块内收集 VRRP 虚拟 IP（避免 VRRP 行在 IP 行之后漏配）
-        vrrp4 = None
+        # 先在整块内收集全部 VRRP 虚拟 IP（多组 VRRP 不再只留最后一个）
+        vrrp_list = []
         for line in block_lines:
             vm = re.search(vrrp_vip, line, re.IGNORECASE)
             if vm:
                 vip = vm.group("vip")
-                if not vip.startswith("169.254."):
-                    vrrp4 = vip
-        # 再解析 IP
+                if _valid_ipv4(vip) and not vip.startswith("169.254."):
+                    if vip not in vrrp_list:
+                        vrrp_list.append(vip)
+
+        def pick_gateway(ip, prefix):
+            """多 VRRP 组时优先选与接口 IP 同网段的虚拟 IP。"""
+            if not vrrp_list:
+                return None
+            import ipaddress
+            try:
+                net = ipaddress.IPv4Network("%s/%d" % (ip, prefix), strict=False)
+                for vip in vrrp_list:
+                    if ipaddress.IPv4Address(vip) in net:
+                        return vip
+            except Exception:
+                pass
+            return vrrp_list[0]
+
         for line in block_lines:
             m4 = re.search(_IPV4_PATTERN, line, re.IGNORECASE)
             if m4:
-                ip, mask = m4.group("ip"), m4.group("mask")
-                prefix = mask_to_cidr(mask)
-                if prefix is not None:
-                    results.append({
-                        "interface": iface,
-                        "is_vlan": bool(re.search(_VLAN_HINT, iface, re.IGNORECASE)),
-                        "cidr": "%s/%d" % (ip, prefix),
-                        "gateway": vrrp4 if vrrp4 else ip,
-                        "version": 4,
-                        "has_vrrp": vrrp4 is not None,
-                        "interface_ip": ip,
-                        "vrrp_ip": vrrp4,
-                    })
+                ip = m4.group("ip")
+                if _valid_ipv4(ip):
+                    if m4.group("mask"):
+                        prefix = mask_to_cidr(m4.group("mask")) \
+                            if _valid_ipv4(m4.group("mask")) else None
+                    else:
+                        raw_prefix = m4.group("prefix") or m4.group("prefix2")
+                        prefix = int(raw_prefix) if raw_prefix is not None else None
+                        if prefix is not None and not 0 <= prefix <= 32:
+                            prefix = None
+                    if prefix is not None:
+                        gateway = pick_gateway(ip, prefix)
+                        results.append({
+                            "interface": iface,
+                            "is_vlan": bool(re.search(_VLAN_HINT, iface, re.IGNORECASE)),
+                            "cidr": "%s/%d" % (ip, prefix),
+                            "gateway": gateway if gateway else ip,
+                            "version": 4,
+                            "has_vrrp": gateway is not None,
+                            "interface_ip": ip,
+                            "vrrp_ip": gateway,
+                        })
             m6 = re.search(_IPV6_PATTERN, line, re.IGNORECASE)
             if m6:
-                ipv6_full = m6.group("ipv6")
-                prefix = m6.group("prefix")
-                if "/" in ipv6_full:
-                    ipv6_addr, _, inline_prefix = ipv6_full.partition("/")
-                    if not prefix:
-                        prefix = inline_prefix or "64"
-                else:
-                    ipv6_addr = ipv6_full
-                    prefix = prefix or "64"
-                if not (ipv6_addr.lower().startswith("fe80:") or "auto" in line.lower()):
-                    results.append({
-                        "interface": iface,
-                        "is_vlan": bool(re.search(_VLAN_HINT, iface, re.IGNORECASE)),
-                        "cidr": "%s/%s" % (ipv6_addr, prefix),
-                        "gateway": ipv6_addr,
-                        "version": 6,
-                        "has_vrrp": False,
-                        "interface_ip": ipv6_addr,
-                        "vrrp_ip": None,
-                    })
+                ipv6_addr = m6.group("ipv6")
+                prefix = m6.group("prefix") or "64"
+                # 合法性：地址须能被 ipaddress 解析、前缀 0-128；
+                # dhcp/auto/链路本地不收录
+                if (not _valid_ipv6(ipv6_addr)
+                        or not prefix.isdigit() or not 0 <= int(prefix) <= 128
+                        or ipv6_addr.lower().startswith("fe80:")
+                        or "auto" in line.lower() or "dhcp" in line.lower()):
+                    continue
+                results.append({
+                    "interface": iface,
+                    "is_vlan": bool(re.search(_VLAN_HINT, iface, re.IGNORECASE)),
+                    "cidr": "%s/%s" % (ipv6_addr, prefix),
+                    "gateway": ipv6_addr,
+                    "version": 6,
+                    "has_vrrp": False,
+                    "interface_ip": ipv6_addr,
+                    "vrrp_ip": None,
+                })
     return results
 
 
