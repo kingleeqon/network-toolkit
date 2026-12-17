@@ -32,6 +32,10 @@ _FIELD_KEYS = {
     "pre_connect": 'S:"Local Shell Command Pre-connect V2"',
     "emulation": 'S:"Emulation"',
     "initial_cr": 'D:"Send Initial Carriage Return"',
+    # 会话台账常用字段（session_extract 提取用；键名为 SecureCRT 通用写法，
+    # 端口键名随协议不同，extract_port 另有兜底扫描）
+    "protocol": 'S:"Protocol Name"',
+    "port": 'D:"[SSH2] Port"',
 }
 
 
@@ -84,6 +88,31 @@ def extract_field(content, field):
         return None
     m = pattern.search(content or "")
     return m.group(1).strip() if m else None
+
+
+# 端口键名随协议变化：[SSH2] Port / [Telnet] Port / Port 等，兜底扫描
+_PORT_PATTERN = re.compile(
+    r'(?m)^[ \t]*D:"(?:\[[^\]]+\]\s*)?Port"[ \t]*=[ \t]*0*(\d+)[ \t]*\r?$')
+
+
+def extract_port(content):
+    """提取会话端口（十进制字符串），未找到返回 None。
+
+    SecureCRT 的 D: 型整数常写成 8 位十六进制（如 00000016=22），
+    这里按其惯例：8 位且含 a-f 或以 0000 开头按十六进制解析，
+    其余按十进制。拿不准时原样返回，避免把端口改错。
+    """
+    m = _PORT_PATTERN.search(content or "")
+    if not m:
+        return None
+    raw = m.group(0).rsplit("=", 1)[-1].strip()
+    try:
+        if len(raw) == 8 and (raw.startswith("0000")
+                              or any(c in raw.lower() for c in "abcdef")):
+            return str(int(raw, 16))
+        return str(int(raw, 10))
+    except ValueError:
+        return raw
 
 
 def iter_ini_files(directory, recursive=True):

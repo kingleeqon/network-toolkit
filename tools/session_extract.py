@@ -1,15 +1,19 @@
 # -*- coding: utf-8 -*-
 """SecureCRT 会话信息提取（收敛 IniToNameandIP.py、getIpHostname.py、filesToexcel.py）。
 
-从 .ini 会话文件提取 Username/Hostname，导出 Excel（无 openpyxl 降级 CSV）。
-不依赖 pandas；结果行先 emit 再落盘。
+从 .ini 会话文件提取 Username/Hostname/协议/端口，导出 Excel
+（无 openpyxl 降级 CSV）。不依赖 pandas；结果行先 emit 再落盘。
+
+第二批完善：结果带相对路径（同名会话可区分、可回溯到具体文件），
+字段补齐协议与端口；_backup 目录排除与扩展名大小写不敏感
+由 ini_utils.iter_ini_files 保证。
 """
 from pathlib import Path
 
 from core.errors import ConfigError
 from core.result_writer import export_rows
 from core.tool_base import BaseTool, ParamSpec
-from infra.ini_utils import read_ini, extract_field, iter_ini_files
+from infra.ini_utils import read_ini, extract_field, extract_port, iter_ini_files
 
 _MODES = ("主机信息", "仅文件名")
 
@@ -17,10 +21,9 @@ _MODES = ("主机信息", "仅文件名")
 class SessionExtractTool(BaseTool):
     id = "session_extract"
     name = "会话信息提取"
-    version = "1.0.0"
+    version = "1.1.0"
     category = "解析类"
-    wip = True  # 功能还在开发中
-    description = "从 SecureCRT .ini 会话文件提取 Username/Hostname 等信息，导出 Excel"
+    description = "从 SecureCRT .ini 会话文件提取 Username/Hostname/协议/端口，导出 Excel"
 
     params = [
         ParamSpec(key="folder", label="会话目录", type="dir", required=True,
@@ -30,12 +33,14 @@ class SessionExtractTool(BaseTool):
                       {"label": "主机信息", "value": "主机信息"},
                       {"label": "仅文件名", "value": "仅文件名"},
                   ],
-                  help="主机信息：文件名+Username+Hostname；仅文件名：只列文件名"),
+                  help="主机信息：文件名+相对路径+Username+Hostname+协议+端口；"
+                       "仅文件名：只列文件名与相对路径"),
     ]
 
     empty_result_ok = False
 
-    result_columns = ["文件名", "Username", "Hostname", "状态", "失败原因"]
+    result_columns = ["文件名", "相对路径", "Username", "Hostname",
+                      "协议", "端口", "状态", "失败原因"]
 
     def run(self, params, ctx, emit):
         folder = Path(params.get("folder") or "")
@@ -55,25 +60,36 @@ class SessionExtractTool(BaseTool):
                 ctx.log("已取消，剩余文件未提取", level="WARN")
                 break
             name = path.stem
+            try:
+                rel = str(path.relative_to(folder))
+            except ValueError:
+                rel = path.name
             if mode == "仅文件名":
-                row, status = [name, "", "", "成功", ""], "OK"
+                row, status = [name, rel, "", "", "", "", "成功", ""], "OK"
             else:
                 content = read_ini(path)
                 if content is None:
-                    # 数据列留空，原因进失败原因列，不污染 Username/Hostname
-                    row, status = [name, "", "", "失败", "无法读取/解码"], "FAIL_PARSE"
+                    # 数据列留空，原因进失败原因列，不污染数据列
+                    row, status = [name, rel, "", "", "", "",
+                                   "失败", "无法读取/解码"], "FAIL_PARSE"
                 else:
                     username = extract_field(content, "username")
                     hostname = extract_field(content, "hostname")
+                    protocol = extract_field(content, "protocol")
+                    port = extract_port(content)
                     missing = [label for label, val in
                                (("Username", username), ("Hostname", hostname))
                                if not val]
                     if missing:
-                        row = [name, username or "未找到", hostname or "未找到",
-                               "部分成功", "未找到：%s" % "、".join(missing)]
+                        row = [name, rel, username or "未找到",
+                               hostname or "未找到", protocol or "",
+                               port or "", "部分成功",
+                               "未找到：%s" % "、".join(missing)]
                         status = "PARTIAL_OK"
                     else:
-                        row, status = [name, username, hostname, "成功", ""], "OK"
+                        row, status = [name, rel, username, hostname,
+                                       protocol or "", port or "",
+                                       "成功", ""], "OK"
             rows.append(row)
             emit("result", {"row": row, "status": status})
 
