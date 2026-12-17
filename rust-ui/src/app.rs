@@ -2243,6 +2243,9 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
         Vec::new()
     };
     let is_loss = vl.contains("丢包率");
+    // 走势柱（纵向图 horizontal=false）和丢包柱太粗看着突兀（用户反馈），
+    // 与 Python 版同口径调窄；横向排行柱高保持不变
+    let bar_h = if is_loss || !c.horizontal { 11.0 } else { 15.0 };
     for (i, label) in c.labels.iter().enumerate() {
         let raw_val = c.values.get(i).copied().unwrap_or(0.0);
         // 丢包率钳 0~100 且负值不是「计数器重置」，那是 CRC 差值才有的语义
@@ -2287,7 +2290,7 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
             // 自定义画条：底槽 + 数量级网格线 + 填充 + 完整数值标注，
             // ProgressBar 的文字会被条宽截断且没法画网格
             let (rect, resp) = ui.allocate_exact_size(
-                egui::vec2(bar_w, 15.0), egui::Sense::hover());
+                egui::vec2(bar_w, bar_h), egui::Sense::hover());
             let painter = ui.painter();
             painter.rect_filled(rect, egui::Rounding::same(3.0),
                 ui.visuals().widgets.inactive.bg_fill);

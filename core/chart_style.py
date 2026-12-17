@@ -54,7 +54,31 @@ FS_NOTE = 8          # 柱端/线端数值标注（仪表盘风标注要看得�
 LINE_WIDTH = 2.0
 MARKER_SIZE = 3.6
 BAR_HEIGHT = 0.58    # 横向柱高（样张比例，间距透气）
-BAR_WIDTH = 0.52     # 纵向柱宽
+BAR_WIDTH = 0.38     # 纵向柱宽上限（实际宽度按数量自适应，见 bar_width）
+
+
+def bar_width(count, fig_width=None):
+    """纵向柱宽（占一个类目槽位的比例）：柱子太粗看着突兀（用户反馈）。
+
+    按柱子数量自适应：数量少更窄（0.32）、数量多可稍宽（上限 0.38）。
+    宽图（Ping 丢包图 7.2 英寸）里目标少时槽位本身很宽，再按物理
+    宽度封顶（约 0.36 英寸），不让单根柱子撑满画面；下限 0.12
+    保证再窄也看得见。fig_width 传 Figure 宽度（英寸），不传只按数量。
+    """
+    n = max(1, int(count or 1))
+    if n <= 3:
+        width = 0.32
+    elif n <= 6:
+        width = 0.34
+    elif n <= 10:
+        width = 0.36
+    else:
+        width = BAR_WIDTH
+    if fig_width:
+        # 绘图区约占图宽 82%，槽位物理宽 = 绘图区宽 / n
+        cap = 0.36 * n / (float(fig_width) * 0.82)
+        width = min(width, max(cap, 0.12))
+    return width
 
 # GUI 当前主题（进程内全局）：工具在同进程线程里建图，读这个决定深浅。
 # CLI/bridge 子进程不设，默认浅色仪表盘底，导出 PNG 干净。

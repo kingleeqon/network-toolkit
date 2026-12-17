@@ -255,8 +255,9 @@ def draw_loss(fig, loss_by_target):
         colors = [pal["zero"] if v == 0 else
                   (pal["reset"] if v < 20 else pal["alert"])
                   for _, v in items]
+        # 柱宽按目标数自适应并按物理宽度封顶：目标少时不撑满宽图
         ax.bar(range(len(items)), [v for _, v in items], color=colors,
-               width=cs.BAR_WIDTH)
+               width=cs.bar_width(len(items), fig.get_figwidth()))
         for i, (_, v) in enumerate(items):
             ax.text(i, v + 2.5, "%g%%" % v, ha="center", va="bottom",
                     fontsize=cs.FS_NOTE, fontweight="bold",

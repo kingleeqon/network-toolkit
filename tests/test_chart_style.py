@@ -153,6 +153,34 @@ class TestChartStyle(unittest.TestCase):
         self.assertEqual(fig2.axes[0].get_title(), "")
         self.assertEqual(fig2.axes[0].get_ylim(), (0, 100))
 
+    def test_vertical_bar_width_narrow_adaptive(self):
+        # 用户反馈趋势图/丢包图柱子太粗：按数量自适应 0.32~0.38，
+        # 宽图目标少时再按物理宽度封顶，不撑满
+        from core import chart_style as cs
+        self.assertEqual(cs.bar_width(3), 0.32)
+        self.assertEqual(cs.bar_width(5), 0.34)
+        self.assertEqual(cs.bar_width(20), 0.38)
+        self.assertLess(cs.bar_width(4, 7.2), 0.32)   # 丢包宽图封顶
+        self.assertGreaterEqual(cs.bar_width(1, 7.2), 0.12)
+        # 走势图 3 天柱宽 0.32 且居中对齐类目
+        from matplotlib.figure import Figure
+        from tools.crc_trend import CrcTrendTool
+        fig = CrcTrendTool._trend_figure(
+            Figure, _df([10, 20, 30]), "SW-01", "GE0/0/1")
+        patches = fig.axes[0].patches
+        self.assertEqual(len(patches), 3)
+        for i, p in enumerate(patches):
+            self.assertAlmostEqual(p.get_width(), 0.32, places=6)
+            self.assertAlmostEqual(p.get_x() + p.get_width() / 2, i,
+                                   places=6)
+        # 丢包图 4 目标宽图柱宽被封顶，明显窄于旧 0.52
+        from ui import ping_chart as pc
+        fig2 = pc.new_figure()
+        pc.draw_loss(fig2, [("a", 100), ("b", 5), ("c", 0), ("d", 0)])
+        widths = [p.get_width() for p in fig2.axes[0].patches]
+        self.assertEqual(len(widths), 4)
+        self.assertTrue(all(w < 0.32 for w in widths), widths)
+
     def test_dark_mode_follows(self):
         from core import chart_style as cs
         from ui import ping_chart as pc

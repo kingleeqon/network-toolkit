@@ -872,8 +872,10 @@ class CrcTrendTool(BaseTool):
         ax1 = fig.add_subplot(111)
         bar_colors = [pal["primary"] if v > 0 else
                       (pal["reset"] if v < 0 else pal["zero"]) for v in diff]
-        bars = ax1.bar(xs, diff, width=cs.BAR_WIDTH, color=bar_colors,
-                       label="每日差值")
+        # 柱宽按天数自适应调窄（0.32~0.38），天数少不画成大色块
+        bars = ax1.bar(xs, diff,
+                       width=cs.bar_width(len(xs), fig.get_figwidth()),
+                       color=bar_colors, label="每日差值")
         for patch, v in zip(bars, diff):
             if v < 0:      # 重置柱斜纹，与橙色累计线/第2名色区分
                 patch.set_hatch("///")
