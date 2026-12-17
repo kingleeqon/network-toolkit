@@ -1,16 +1,85 @@
-# 网络运维工具箱 · Network Operations Toolkit
-
-![Python](https://img.shields.io/badge/Python-3.8.10-blue.svg)
-![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey.svg)
-![Version](https://img.shields.io/badge/Version-0.1.0-green.svg)
-![License](https://img.shields.io/badge/License-Internal%20use-orange.svg)
-
-**把零散运维脚本整合为可视化工具箱：新脚本按契约包装后自动出现在界面上，不用改主程序。**  
-**Consolidates scattered ops scripts into a visual toolbox: drop in a script following the contract and it appears in the UI automatically — no main-program changes.**
+<p align="center">
+  <img src="docs/images/banner.png" alt="网络运维工具箱 · Network Operations Toolkit" width="100%">
+</p>
 
 <p align="center">
-  <a href="#chinese">🇨🇳 中文</a> · <a href="#english">🇬🇧 English</a>
+  <img src="https://img.shields.io/badge/Python-3.8.10-3776AB?logo=python&logoColor=white" alt="Python 3.8.10">
+  <img src="https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white" alt="Windows">
+  <a href="https://github.com/kingleeqon/network-toolkit/actions/workflows/windows-test.yml"><img src="https://github.com/kingleeqon/network-toolkit/actions/workflows/windows-test.yml/badge.svg" alt="Windows CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License: MIT"></a>
+  <a href="https://github.com/kingleeqon/network-toolkit/stargazers"><img src="https://img.shields.io/github/stars/kingleeqon/network-toolkit?style=social" alt="GitHub stars"></a>
 </p>
+
+<p align="center"><b>把零散运维脚本整合为可视化工具箱：新脚本按契约包装后自动出现在界面上，不用改主程序。</b></p>
+<p align="center"><i>Consolidates scattered network-ops scripts into a visual toolbox — drop in a script following the contract and it appears in the UI automatically.</i></p>
+<p align="center"><a href="#chinese">🇨🇳 中文</a> · <a href="#english">🇬🇧 English</a></p>
+
+## 📸 长什么样
+
+<p align="center">
+  <img src="docs/images/screenshot-crc-rank.png" alt="CRC 差值排行" width="49%">
+  <img src="docs/images/screenshot-ping.png" alt="Ping 延迟走势" width="49%">
+</p>
+<p align="center"><sub>左：CRC 差值排行（前三名红橙黄突出） · 右：批量 Ping 延迟走势（示例数据）</sub></p>
+
+<p align="center">
+  <img src="docs/images/screenshot-crc-trend.png" alt="CRC 走势" width="72%">
+</p>
+<p align="center"><sub>单接口 CRC 走势：每日差值 + 区间累计增量，一眼看出持续恶化（示例数据）</sub></p>
+
+## 🧰 它能干什么（14 个工具）
+
+| 分类 | 工具 | 用途 | 状态 |
+|---|---|---|---|
+| 采集分析 | 接口CRC对比分析 | 两天接口日志对比，找出 CRC 增长接口 | ✅ |
+| 采集分析 | CRC趋势分析 | 多日排行/持续恶化/走势，仪表盘图表 | ✅ |
+| 采集分析 | 接口信息采集 | 批量采集 7 家厂商接口状态与计数 | ✅ |
+| 采集分析 | 接口描述采集 | 批量采集接口描述，聚合口不丢行 | ✅ |
+| 采集分析 | 设备配置备份 | 批量备份运行配置，归档防撞名 | ✅ |
+| 检测 | 批量 Ping 检测 | 多目标延迟/丢包实时图表 | ✅ |
+| 检测 | 网段存活IP扫描 | 网段存活主机快速扫描 | ✅ |
+| 解析 | 接口IP/管理口提取 | 从配置日志提取 IP 与管理口 | ✅ |
+| 解析 | 会话信息提取 | 提取 SecureCRT 会话协议/端口 | ✅ |
+| 检查 | 中兴交换机合规检查 | SNMP/描述等合规项批量核查 | ✅ |
+| 工具 | IP/CIDR转换计算 | 多行输入批量换算与导出 | ✅ |
+| 会话管理 | 会话Hostname修改 | 批量改 SecureCRT 会话名 | 🚧 开发中 |
+| 会话管理 | 会话配置同步 | 会话字段批量同步 | 🚧 开发中 |
+| 示例 | 演示：批量模拟采集 | 不连设备跑通全链路的插件模板 | ✅ |
+
+## 🚀 30 秒上手
+
+```bash
+git clone https://github.com/kingleeqon/network-toolkit.git
+cd network-toolkit
+pip install -r requirements.txt
+python main.py --selftest   # 无界面冒烟：不连设备验证全链路
+python main.py              # 启动 GUI
+```
+
+## ✨ 为什么不一样
+
+- 🔌 **插件式接入** — 丢一个 `.py` 进 `tools/` 即自动注册，不用改主程序
+- 🔐 **凭证不落盘** — Windows DPAPI 加密（Fernet 降级），工具只拿引用不碰明文，参数不进进程命令行
+- 🌐 **7 家厂商双通道** — 华为/华三/中兴/思科/锐捷/烽火/迪普，netmiko/paramiko/telnet 自动切换，主机密钥 TOFU 防中间人
+- ⏰ **双套定时** — 应用内调度 + Windows 计划任务流水线，凌晨自动跑 CRC 对比
+- 📊 **仪表盘图表** — 排行前三名突出、负数轴钉 0、计数器重置单独标注，CLI 自动落盘 PNG
+- 🪟 **Windows 真机 CI** — 每次推送在 windows-2022 + Python 3.8 上跑 170 个测试与 DPAPI/Ping/CRC 冒烟，编码坑提前抓
+- 🦀 **双 UI** — Python tkinter 与 Rust egui 共用同一工具契约
+
+## 🗺️ Roadmap
+
+| 计划 | 说明 |
+|---|---|
+| 地址扫描与信息采集 | 网段资产发现补齐 |
+| 结果统计页 | 跨任务汇总与趋势总览 |
+| 参数模板 | 常用参数一键套用 |
+| 失败项重试 | 只重跑失败设备 |
+| exe 打包 | 免 Python 环境分发 |
+| 会话工具转正 | 真实 SecureCRT 样本校准后摘掉「开发中」 |
+
+> 明确不做：账号权限、Web 版、配置下发。工具只做采集与分析，登录设备请用只读账号并确认授权。
+
+如果这个工具箱帮你省了时间，点个 ⭐ Star 是对作者最好的鼓励。
 
 ---
 
@@ -683,3 +752,8 @@ failed-item retry, and exe packaging.
   <a href="#chinese">🇨🇳 中文</a> ·
   <a href="#english">🇬🇧 English</a>
 </p>
+
+## 📄 License
+
+本项目以 [MIT License](LICENSE) 开源，欢迎使用、修改和分发，保留版权声明即可。
+This project is open-sourced under the [MIT License](LICENSE).
