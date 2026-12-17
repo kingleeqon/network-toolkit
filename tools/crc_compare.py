@@ -280,7 +280,14 @@ class CrcCompareTool(BaseTool):
                 yesterday = c1.get(iface, 0)
                 diff = today - yesterday
                 remark = ""
-                if abs(diff) > REMARK_CRC_DIFF:
+                if diff < 0:
+                    # 今日<昨日不是链路变好了，是计数器清零/设备重启/回绕。
+                    # 备注里写死这个口径，免得看表的人把负数当改善。
+                    remark = "计数器重置（今日<昨日）"
+                    desc = descs.get(iface, "")
+                    if desc:
+                        remark += " " + desc
+                elif diff > REMARK_CRC_DIFF:
                     remark = descs.get(iface, "")
                 # 结果表行（9 列，供 GUI/Excel 展示）
                 results.append([device_name, iface, today, yesterday, diff,
@@ -290,6 +297,7 @@ class CrcCompareTool(BaseTool):
         # 结果表展示「有 CRC 变化」的接口明细（列与内容一一对应）；
         # 全量明细始终在 Excel 中，避免 5.8 万行卡死界面。
         # 口径只在这里定义一次：另存的紧凑 JSON 与 emit 的结果行同源
+        reset_rows = [r for r in results if r[4] < 0]
         changed_rows = [r for r in results if r[4] != 0]
         changed_rows.sort(key=lambda r: abs(r[4]), reverse=True)
         shown = changed_rows[:_MAX_RESULT_ROWS]
@@ -316,6 +324,11 @@ class CrcCompareTool(BaseTool):
         for r in shown:
             emit("result", {"row": r, "status": "OK"})
         warnings = []
+        if reset_rows:
+            warnings.append(
+                "%d 个接口今日 CRC 小于昨日，疑似计数器重置"
+                "（清零/重启/回绕），已在备注标记，不计入增长排行"
+                % len(reset_rows))
         if skipped:
             warnings.append("%d 台设备被跳过（缺昨日同名文件或提取失败），"
                             "未纳入对比" % skipped)
@@ -335,6 +348,7 @@ class CrcCompareTool(BaseTool):
                           "skipped": skipped,
                           "records": len(results),
                           "changed_interfaces": len(changed_rows),
+                          "reset_interfaces": len(reset_rows),
                           "changed": len(changed_rows),
                           "shown_rows": len(shown),
                           "date": date_str},
