@@ -237,6 +237,11 @@ def _print_msg(msg):
         print("  [%s] %s" % (payload.get("level"), payload.get("msg")))
     elif value == MsgType.PROGRESS:
         print("  进度 %s/%s" % (payload.get("current"), payload.get("total")))
+    elif value == MsgType.CHART:
+        # CLI 无界面看不到内嵌图，引擎已把 PNG 落盘，这里报路径
+        if payload.get("chart_file"):
+            print("  [图表] %s -> %s" % (payload.get("title", ""),
+                                          payload["chart_file"]))
     elif value == MsgType.DONE:
         print("  收到 done")
 
@@ -321,8 +326,9 @@ def run_cli(tool_id, params):
             print("参数有误：%s" % err)
         return CLI_FAILED
 
+    # CLI 无界面：图表必须落盘 PNG，否则用户只看到「生成了 N 张图」却拿不到图
     engine = TaskEngine(output_base=str(BASE_DIR / "output"), app_version=APP_VERSION,
-                        operator="cli")
+                        operator="cli", save_charts=True)
     engine.start(tool, params)
     # 默认不限时（大批量采集超 1 小时正常，以前写死 3600 秒会误杀）；
     # 需要上限时设环境变量 NETWORK_TOOLKIT_TIMEOUT_SEC，超时先取消等收尾
@@ -347,7 +353,14 @@ def run_cli(tool_id, params):
     print("\n—— 运行结果 ——")
     print("工具：%s（%s）" % (tool.name, tool.id))
     print("状态：%s" % engine.state)
-    print("统计：%s" % engine.stats)
+    # stats 是结果行口径，tool_summary 才是真实工作量，两行分开写清
+    print("结果行统计：%s" % engine.stats)
+    if engine.tool_summary:
+        print("工具统计：%s" % engine.tool_summary)
+    for w in engine.warnings:
+        print("部分完成：%s" % w)
+    if engine.chart_files:
+        print("图表文件：%s" % "、".join(engine.chart_files))
     if engine.output_dir:
         print("结果目录：%s" % engine.output_dir)
     # 退出码语义（core/exit_codes.py）：0=全部成功 2=部分成功（跑完但有失败项）
