@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Python-3.8.10-3776AB?logo=python&logoColor=white" alt="Python 3.8.10">
   <img src="https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white" alt="Windows">
   <a href="https://github.com/kingleeqon/network-toolkit/actions/workflows/windows-test.yml"><img src="https://github.com/kingleeqon/network-toolkit/actions/workflows/windows-test.yml/badge.svg" alt="Windows CI"></a>
-  <img src="https://img.shields.io/badge/License-Internal%20use-orange" alt="License: Internal use">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="License: MIT"></a>
   <a href="https://github.com/kingleeqon/network-toolkit/stargazers"><img src="https://img.shields.io/github/stars/kingleeqon/network-toolkit?style=social" alt="GitHub stars"></a>
 </p>
 
@@ -752,3 +752,8 @@ failed-item retry, and exe packaging.
   <a href="#chinese">🇨🇳 中文</a> ·
   <a href="#english">🇬🇧 English</a>
 </p>
+
+## 📄 License
+
+本项目以 [MIT License](LICENSE) 开源，欢迎使用、修改和分发，保留版权声明即可。
+This project is open-sourced under the [MIT License](LICENSE).
