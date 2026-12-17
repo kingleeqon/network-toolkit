@@ -395,9 +395,9 @@ def top_ifaces(df, date=None, top_n=20):
     if d.empty:
         return d
     agg = (d.groupby([_COL_DEVICE, _COL_IFACE, _COL_VENDOR], as_index=False)[_COL_DIFF].sum())
-    agg["abs"] = agg[_COL_DIFF].abs()
-    agg = agg.sort_values("abs", ascending=False).head(top_n)
-    return agg.drop(columns=["abs"])
+    agg = agg[agg[_COL_DIFF] > 0]   # 负差值=计数器重置，不进增长排行
+    agg = agg.sort_values(_COL_DIFF, ascending=False).head(top_n)
+    return agg.reset_index(drop=True)
 
 
 def latest_date(df):
@@ -435,9 +435,12 @@ def daily_rank(df, date=None, top_n=20):
     if d.empty:
         return None
     agg = (d.groupby([_COL_DEVICE, _COL_IFACE, _COL_VENDOR], as_index=False)[_COL_DIFF].sum())
-    agg["_abs"] = agg[_COL_DIFF].abs()
-    agg = agg.sort_values("_abs", ascending=False).head(top_n)
-    return agg.drop(columns=["_abs"])
+    # 只排正增长：负差值是计数器清零/重启/回绕（今日<昨日），不是链路
+    # 「改善」，按绝对值混排会把重置接口排到增长排行前面，误导排查方向。
+    # 重置接口由 crc_compare 备注 + crc_trend warnings 单独提示。
+    agg = agg[agg[_COL_DIFF] > 0]
+    agg = agg.sort_values(_COL_DIFF, ascending=False).head(top_n)
+    return agg.reset_index(drop=True)
 
 
 def worsening_ifaces(df, min_days=3, top_n=20):
@@ -462,6 +465,11 @@ def worsening_ifaces(df, min_days=3, top_n=20):
     if d.empty:
         return None
 
+    # 计数器重置日（差值<0）忽略：那天计数器清零/重启，差值无意义，
+    # 既不算增长天数，也不打断前后的连续增长判定；差值=0 才算断链。
+    d = d[d[_COL_DIFF] >= 0]
+    if d.empty:
+        return None
     # 反转后逐组求「连续 >0」的长度（cumprod：一旦遇到 <=0 后续全为 0）
     rev = d.iloc[::-1]
     pos = (rev[_COL_DIFF] > 0).astype(int)

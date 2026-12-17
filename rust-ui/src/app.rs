@@ -266,7 +266,7 @@ struct MainApp {
     logs: Vec<(String, String)>, // (level, msg)
     progress: (i64, i64, String),
     control: Option<ControlInfo>,
-    done_summary: Option<network_toolkit_ui::model::Stats>, // done 消息的 summary
+    done_summary: Option<serde_json::Value>, // done 消息的 summary（工具自报口径）
     active_tab: String,
     // Python stderr 尾巴：进程退出时拿它兜底报错，别再让崩溃无声无息
     last_stderr: Option<String>,
@@ -2053,8 +2053,28 @@ fn render_summary(ui: &mut egui::Ui, ctrl: &Option<ControlInfo>) {
         ui.label(format!("退出码：{}", c.exit_code));
         ui.label(format!("输出目录：{}", c.output_dir));
         ui.separator();
-        ui.label(format!("总数 {} / 成功 {} / 部分 {} / 失败 {} / 跳过 {}",
+        // stats 是结果行口径，tool_summary 才是真实工作量，分开标注
+        if let Some(obj) = c.tool_summary.as_object() {
+            if !obj.is_empty() {
+                ui.label("工具统计（真实工作量）：");
+                for (k, v) in obj {
+                    ui.label(format!("  {}：{}", k, v));
+                }
+                ui.separator();
+            }
+        }
+        ui.label(format!("结果行 总数 {} / 成功 {} / 部分 {} / 失败 {} / 跳过 {}",
             c.stats.total, c.stats.success, c.stats.partial, c.stats.fail, c.stats.skipped));
+        if !c.warnings.is_empty() {
+            ui.separator();
+            ui.label("部分完成：");
+            for w in &c.warnings {
+                ui.label(format!("  {}", w));
+            }
+        }
+        if !c.chart_files.is_empty() {
+            ui.label(format!("图表文件：{}", c.chart_files.join("、")));
+        }
     } else { ui.label("暂无汇总"); }
 }
 
@@ -2078,7 +2098,8 @@ fn render_charts(ui: &mut egui::Ui, charts: &[ChartData], expanded: Option<usize
                 .inner_margin(egui::Margin::same(10.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.strong(&c.title);
+                        // 仪表盘风：标题左对齐大号加粗
+                        ui.label(egui::RichText::new(&c.title).size(15.0).strong());
                         if !c.key.is_empty() {
                             ui.label(egui::RichText::new(&c.key).small().weak());
                         }
@@ -2094,6 +2115,9 @@ fn render_charts(ui: &mut egui::Ui, charts: &[ChartData], expanded: Option<usize
                             *want_expand = Some(i);
                         }
                     });
+                    if !c.subtitle.is_empty() {
+                        ui.label(egui::RichText::new(&c.subtitle).small().weak());
+                    }
                     ui.separator();
                     let h = if is_expanded { 420.0 } else { 220.0 };
                     match c.kind.as_str() {
@@ -2127,26 +2151,30 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
     }
     let y_label = if c.y_label.is_empty() { "值".to_string() } else { c.y_label.clone() };
     let x_label = if c.x_label.is_empty() { "序号".to_string() } else { c.x_label.clone() };
-    // 10 色循环：5 色时多接口对比第 6 条就和第 1 条同色，分不清谁是谁
-    let color_list = [
-        egui::Color32::from_rgb(231, 76, 60),
-        egui::Color32::from_rgb(52, 152, 219),
-        egui::Color32::from_rgb(39, 174, 96),
-        egui::Color32::from_rgb(155, 89, 182),
-        egui::Color32::from_rgb(230, 126, 34),
-        egui::Color32::from_rgb(22, 160, 133),
-        egui::Color32::from_rgb(192, 57, 43),
-        egui::Color32::from_rgb(127, 140, 141),
-        egui::Color32::from_rgb(212, 172, 13),
-        egui::Color32::from_rgb(125, 60, 152),
-    ];
-    egui_plot::Plot::new(format!("plot_{}", c.key))
+    // 10 色循环（与 Python chart_style 同口径的降饱和分类色）
+    let color_list = crate::theme::CHART_SERIES;
+    // 全正数据把 y 轴下限钉到 0：自动定界会给出负刻度，
+    // 用户会以为数据里有负数；真有负差值（计数器重置）才显示负区
+    let all_nonneg = c.series.iter()
+        .flat_map(|s| s.points.iter())
+        .filter(|p| p.len() >= 2)
+        .all(|p| p[1] >= 0.0)
+        && c.secondary.iter().all(|v| *v >= 0.0);
+    let mut plot = egui_plot::Plot::new(format!("plot_{}", c.key))
         .height(height)
         .legend(egui_plot::Legend::default())
         .x_axis_label(x_label)
         .y_axis_label(y_label)
         .allow_zoom(true)
-        .allow_scroll(true)
+        .allow_scroll(true);
+    if all_nonneg {
+        // include_y(0) 只保证 0 在范围内，默认边距还会把下限拖到负数区
+        // 画出负刻度（Ping 延迟图实测）；边距清零 + 双轴含 0 才钉死下限。
+        // x 轴同理：包序号/日期序号从 0 起，不出现负序号刻度。
+        plot = plot.include_y(0.0).include_x(0.0)
+            .set_margin_fraction(egui::vec2(0.0, 0.0));
+    }
+    plot
         .show(ui, |plot_ui| {
             for (idx, s) in c.series.iter().enumerate() {
                 let pts: Vec<[f64; 2]> = s.points.iter()
@@ -2168,8 +2196,8 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
                 plot_ui.line(
                     egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
                         .name(if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label })
-                        .color(crate::theme::INFO)
-                        .width(1.6),
+                        .color(crate::theme::CHART_CUM)
+                        .width(2.0),
                 );
             }
         });
@@ -2199,39 +2227,114 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
     let label_w = (avail * 0.30).clamp(110.0, 230.0);
     let note_w = (avail * 0.22).clamp(0.0, 220.0);
     let bar_w = (avail - label_w - note_w - 24.0).clamp(90.0, 560.0);
+    // 对数刻度位置：每个数量级一条网格线 + 刻度标签（1千/1万/10万…），
+    // 与 Python 版排行图同一口径；全正数据不出现负刻度
+    let decade_ticks: Vec<(f32, String)> = if use_log {
+        let mut v = Vec::new();
+        let mut k = 3;
+        while (10f64).powi(k) <= max_abs {
+            let tick = (10f64).powi(k);
+            let frac = ((1.0 + tick).log10() / (1.0 + max_abs).log10()) as f32;
+            v.push((frac, fmt_axis_cn(tick)));
+            k += 1;
+        }
+        v
+    } else {
+        Vec::new()
+    };
+    let is_loss = vl.contains("丢包率");
+    // 走势柱（纵向图 horizontal=false）和丢包柱太粗看着突兀（用户反馈），
+    // 与 Python 版同口径调窄；横向排行柱高保持不变
+    let bar_h = if is_loss || !c.horizontal { 11.0 } else { 15.0 };
     for (i, label) in c.labels.iter().enumerate() {
-        let val = c.values.get(i).copied().unwrap_or(0.0);
+        let raw_val = c.values.get(i).copied().unwrap_or(0.0);
+        // 丢包率钳 0~100 且负值不是「计数器重置」，那是 CRC 差值才有的语义
+        let val = if is_loss { raw_val.clamp(0.0, 100.0) } else { raw_val };
         let note = c.notes.get(i).cloned().unwrap_or_default();
         let frac = if use_log {
             ((1.0 + val.abs()).log10() / (1.0 + max_abs).log10()).min(1.0) as f32
         } else {
             (val.abs() / max_abs).min(1.0) as f32
         };
-        // 值小于等于 0 我画绿（CRC 回落了），大于 0 画红（涨了）
-        let color = if val <= 0.0 {
-            crate::theme::OK
+        // 仪表盘风：排行前三名红/橙/黄突出，其余蓝；负差值橙
+        // （计数器重置，靠「（重置）」文字与第 2 名区分）、零灰；
+        // 丢包率按严重度着色（轻微橙、严重红），不套 Top3
+        let color = if is_loss {
+            if val == 0.0 {
+                crate::theme::CHART_ZERO
+            } else if val < 20.0 {
+                crate::theme::CHART_RESET
+            } else {
+                crate::theme::CHART_ALERT
+            }
+        } else if val < 0.0 {
+            crate::theme::CHART_RESET
+        } else if val == 0.0 {
+            crate::theme::CHART_ZERO
+        } else if c.horizontal && i < 3 {
+            crate::theme::CHART_TOP[i]
         } else {
-            crate::theme::ERR
+            crate::theme::CHART_PRIMARY
         };
         ui.horizontal(|ui| {
             // 标签定宽截断 + 悬浮看全名：长接口名以前把条和备注挤出卡片
             let shown = truncate_chars(label, 24);
             ui.allocate_ui_with_layout(
-                egui::vec2(label_w, 18.0),
+                egui::vec2(label_w, 17.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.label(egui::RichText::new(shown).small().monospace())
                         .on_hover_text(label);
                 },
             );
-            let bar = egui::ProgressBar::new(frac)
-                .fill(color)
-                .desired_width(bar_w)
-                .text(fmt_num_cn(val));
-            ui.add(bar).on_hover_text(format!("{}：{}", label, fmt_num(val)));
+            // 自定义画条：底槽 + 数量级网格线 + 填充 + 完整数值标注，
+            // ProgressBar 的文字会被条宽截断且没法画网格
+            let (rect, resp) = ui.allocate_exact_size(
+                egui::vec2(bar_w, bar_h), egui::Sense::hover());
+            let painter = ui.painter();
+            painter.rect_filled(rect, egui::Rounding::same(3.0),
+                ui.visuals().widgets.inactive.bg_fill);
+            for (tfrac, _) in &decade_ticks {
+                let x = rect.left() + rect.width() * tfrac;
+                painter.line_segment(
+                    [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                    egui::Stroke::new(1.0, ui.visuals().weak_text_color()));
+            }
+            let fill = egui::Rect::from_min_size(rect.min,
+                egui::vec2(rect.width() * frac, rect.height()));
+            painter.rect_filled(fill, egui::Rounding::same(3.0), color);
+            let val_text = if val < 0.0 && !is_loss {
+                format!("{}（重置）", fmt_num_cn(val))
+            } else {
+                fmt_num_cn(val)
+            };
+            painter.text(
+                egui::pos2(fill.right() + 4.0, rect.center().y),
+                egui::Align2::LEFT_CENTER, val_text,
+                egui::FontId::proportional(
+                    if is_loss || (c.horizontal && i < 3 && val > 0.0) { 12.0 } else { 11.0 }),
+                ui.visuals().text_color());
+            resp.on_hover_text(format!("{}：{}", label, fmt_num(val)));
             if !note.is_empty() && note_w > 40.0 {
                 ui.label(egui::RichText::new(truncate_chars(&note, 26)).small().weak())
                     .on_hover_text(&note);
+            }
+        });
+    }
+    // 刻度行：与条区同宽对齐，标出每个数量级的位置
+    if !decade_ticks.is_empty() {
+        ui.horizontal(|ui| {
+            ui.add_space(label_w + 8.0);
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(bar_w, 14.0), egui::Sense::hover());
+            let painter = ui.painter();
+            for (tfrac, text) in &decade_ticks {
+                let x = rect.left() + rect.width() * tfrac;
+                painter.text(
+                    egui::pos2(x, rect.center().y),
+                    egui::Align2::CENTER_CENTER, text,
+                    egui::FontId::proportional(10.0),
+                    ui.visuals().weak_text_color());
             }
         });
     }
@@ -2243,17 +2346,21 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
         )).small().weak());
         let pts: Vec<[f64; 2]> = c.secondary.iter().enumerate()
             .map(|(i, v)| [i as f64, *v]).collect();
+        // 累计是非负量：下限钉 0 + 边距清零，自动定界不许拖出负刻度
         egui_plot::Plot::new(format!("plot_bar2_{}", c.key))
             .height(160.0)
             .legend(egui_plot::Legend::default())
             .x_axis_label("日期序号")
             .y_axis_label(if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label })
+            .include_y(0.0)
+            .include_x(0.0)
+            .set_margin_fraction(egui::vec2(0.0, 0.0))
             .show(ui, |plot_ui| {
                 plot_ui.line(
                     egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
                         .name(if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label })
-                        .color(crate::theme::INFO)
-                        .width(1.8),
+                        .color(crate::theme::CHART_CUM)
+                        .width(2.0),
                 );
             });
     }
@@ -2281,6 +2388,21 @@ fn fmt_num_cn(v: f64) -> String {
     } else {
         fmt_num(v)
     }
+}
+
+/// 坐标轴刻度简写：整数量级写 1千/1万/10万/100万，与 Python 版一致。
+fn fmt_axis_cn(v: f64) -> String {
+    if v == 0.0 {
+        return "0".to_string();
+    }
+    let sign = if v < 0.0 { "-" } else { "" };
+    let a = v.abs();
+    for (unit, name) in [(100_000_000.0, "亿"), (10_000.0, "万"), (1_000.0, "千")] {
+        if a >= unit && a % unit == 0.0 {
+            return format!("{}{}{}", sign, fmt_num(a / unit), name);
+        }
+    }
+    format!("{}{}", sign, fmt_num_cn(a))
 }
 
 fn fmt_num(v: f64) -> String {

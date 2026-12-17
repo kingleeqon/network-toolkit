@@ -148,6 +148,9 @@ class BridgeRunner:
                 "task_id": self.engine.task_id,
                 "output_dir": str(self.engine.output_dir) if self.engine.output_dir else "",
                 "stats": dict(self.engine.stats),
+                "tool_summary": dict(getattr(self.engine, "tool_summary", {}) or {}),
+                "warnings": list(getattr(self.engine, "warnings", []) or []),
+                "chart_files": list(getattr(self.engine, "chart_files", []) or []),
             },
         })
         return code

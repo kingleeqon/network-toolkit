@@ -35,7 +35,7 @@ def _hover_to_data(fig: Any, title: str) -> Optional[Dict[str, Any]]:
             "values": [values[i] for i in order],
             "notes": [notes[i] for i in order],
         }
-    # 纵向图里 sub 写着「累计 xxx」，我试着把它抠出来当第二条线
+    # 纵向图里 sub 写着「区间累计增量 xxx」，我试着把它抠出来当第二条线
     today = [_parse_sub_number(n) for n in notes]
     data: Dict[str, Any] = {
         "kind": "bar", "title": title, "horizontal": False,
@@ -44,7 +44,7 @@ def _hover_to_data(fig: Any, title: str) -> Optional[Dict[str, Any]]:
     }
     if any(v is not None for v in today):
         data["secondary"] = [v if v is not None else 0 for v in today]
-        data["secondary_label"] = "累计"
+        data["secondary_label"] = "区间累计增量"
     return data
 
 
@@ -77,13 +77,16 @@ def _raw_to_data(raw: Any, title: str, key: str) -> Optional[Dict[str, Any]]:
                 label, pts = item
             except (TypeError, ValueError):
                 continue
-            points = [[_num(p[0]), _num(p[1])] for p in pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+            # 序号/延迟非负：负值是解析异常，钳 0 再给 Rust 画，
+            # 否则 egui 自动定界会把负刻度画出来
+            points = [[max(0, _num(p[0])), max(0, _num(p[1]))]
+                      for p in pts if isinstance(p, (list, tuple)) and len(p) >= 2]
             series.append({"label": str(label), "points": points})
         return {"kind": "line", "title": title, "series": series,
                 "x_label": "序号", "y_label": "RTT(ms)", "no_reply": [str(x) for x in no_reply]}
     # 丢包率就是一串 (label, 百分比)，我按百分比从高到低排
     if key == "ping_loss" or (isinstance(raw, list) and raw and isinstance(raw[0], (list, tuple)) and len(raw[0]) == 2):
-        pairs = [(str(a), _num(b)) for a, b in raw]
+        pairs = [(str(a), min(100, max(0, _num(b)))) for a, b in raw]
         pairs.sort(key=lambda kv: -kv[1])
         return {"kind": "bar", "title": title, "horizontal": True,
                 "value_label": "丢包率(%)",
@@ -92,7 +95,8 @@ def _raw_to_data(raw: Any, title: str, key: str) -> Optional[Dict[str, Any]]:
     # 详情这张是 PingResult 对象，我直接从它的 series 里取点
     series_attr = getattr(raw, "series", None)
     if series_attr is not None:
-        points = [[_num(p[0]), _num(p[1])] for p in series_attr if isinstance(p, (list, tuple)) and len(p) >= 2]
+        points = [[max(0, _num(p[0])), max(0, _num(p[1]))]
+                  for p in series_attr if isinstance(p, (list, tuple)) and len(p) >= 2]
         target = getattr(raw, "target", None)
         label = str(getattr(raw, "label", "")
                     or getattr(target, "label", "")
@@ -101,6 +105,30 @@ def _raw_to_data(raw: Any, title: str, key: str) -> Optional[Dict[str, Any]]:
                 "series": [{"label": label, "points": points}],
                 "x_label": "序号", "y_label": "RTT(ms)"}
     return None
+
+
+
+def _subtitle_for(data, fig):
+    """仪表盘风副标题：图自带 heading 优先，Ping 图按数据现算关键指标。"""
+    heading = getattr(fig, "_ntk_heading", None) if fig is not None else None
+    if heading and len(heading) > 1 and heading[1]:
+        return str(heading[1])
+    try:
+        if data.get("kind") == "line" and "RTT" in str(data.get("y_label", "")):
+            series = data.get("series") or []
+            ys = [pt[1] for s_ in series for pt in s_.get("points", [])]
+            sub = "%d 个目标" % len(series)
+            if ys:
+                sub += " · 最高延迟 %.1fms" % max(ys)
+            if data.get("no_reply"):
+                sub += " · %d 个目标无回包" % len(data["no_reply"])
+            return sub
+        if "丢包率" in str(data.get("value_label", "")) and data.get("values"):
+            return "%d 个目标 · 最高 %s %g%%" % (
+                len(data["values"]), data["labels"][0], data["values"][0])
+    except Exception:
+        pass
+    return ""
 
 
 def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -116,6 +144,7 @@ def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             data = _raw_to_data(raw, title, key)
             if data:
                 data["key"] = key
+                data["subtitle"] = _subtitle_for(data, payload.get("figure"))
                 return data
         except Exception:
             pass
@@ -128,6 +157,7 @@ def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             data = dict(direct)
             data.setdefault("title", title)
             data["key"] = key
+            data["subtitle"] = _subtitle_for(data, fig)
             return data
     # crc_trend 的数据在 Figure 的 _ntk_hover 里，去那儿找
     if fig is not None:
@@ -135,6 +165,7 @@ def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             data = _hover_to_data(fig, title)
             if data:
                 data["key"] = key
+                data["subtitle"] = _subtitle_for(data, payload.get("figure"))
                 return data
         except Exception:
             pass
@@ -144,6 +175,7 @@ def to_chartdata(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             data = _notice_to_data(fig, title)
             if data:
                 data["key"] = key
+                data["subtitle"] = _subtitle_for(data, payload.get("figure"))
                 return data
         except Exception:
             pass

@@ -19,12 +19,14 @@ import math
 import threading
 from pathlib import Path
 
+from core import chart_style as cs
 from core.errors import ConfigError
 from core.tool_base import BaseTool, ParamSpec
 from infra import crc_history as ch
 
 # matplotlib 中文字体（按可用性降级）
-_CN_FONTS = ["Microsoft YaHei", "SimHei", "SimSun", "KaiTi", "DengXian"]
+_CN_FONTS = ["Microsoft YaHei", "SimHei", "SimSun", "KaiTi", "DengXian",
+             "Noto Sans CJK SC", "Noto Serif CJK SC", "WenQuanYi Micro Hei"]
 
 # 每张排行图最多展示的接口数（卡片高约 410px，再多标签就会互相压）
 _PER_CHART_MAX = 22
@@ -102,6 +104,38 @@ def _short(name, n=14):
     return "…" + s[-(n - 1):]
 
 
+def _device_tail(name, n=12):
+    """设备名尾巴：长设备名区分度在末尾（…-N7718-01），取最后两段。
+
+    排行标签只写接口名（Eth5/45）看不出是哪台设备；全名又太长。
+    取尾巴两段拼接口名，如 N7718-01·Eth5/45，长度和区分度都够。
+    """
+    s = str(name or "").strip()
+    if len(s) <= n:
+        return s
+    parts = [p for p in s.replace("_", "-").split("-") if p]
+    tail = "-".join(parts[-2:]) if len(parts) >= 2 else s
+    if len(tail) <= n:
+        return tail
+    return "…" + tail[-(n - 1):]
+
+
+def _axis_num(v):
+    """坐标轴刻度简写：整数量级写 1千/1万/10万/100万/1000万/1亿。
+
+    与柱端数值标注 _cn_num 分工：刻度是整数量级，用「千」才整齐；
+    柱端是具体值，3409 写 3,409 比 3.4千 更准。
+    """
+    if v == 0:
+        return "0"
+    sign = "-" if v < 0 else ""
+    a = abs(v)
+    for unit, name in ((100000000, "亿"), (10000, "万"), (1000, "千")):
+        if a >= unit and a % unit == 0:
+            return "%s%s%s" % (sign, _trim_num("%g" % (a / float(unit))), name)
+    return sign + _cn_num(a)
+
+
 def _ensure_span(ax, which="y"):
     """坐标范围退化时撑开跨度。
 
@@ -143,7 +177,8 @@ def _insufficient_figure(Figure, days):
     2. 每行不超过 8 个字，卡片只有 266px 宽，9pt 的中文一行放得下 10 个字左右，
        写成整句（"当前仅 1 天历史（2026-10-28）"）会左右两边同时被裁掉。
     """
-    fig = Figure(figsize=(2.4, 2.2), layout="constrained", facecolor="white")
+    pal = cs.palette()
+    fig = Figure(figsize=(2.4, 2.2), layout="constrained", facecolor=pal["bg"])
     ax = fig.add_subplot(111)
     ax.axis("off")
     if days < 2:
@@ -153,9 +188,9 @@ def _insufficient_figure(Figure, days):
         head = "暂无数据"
         body = "可用历史 %d 天\n未找到该接口\n的采集记录" % days
     ax.text(0.5, 0.62, head, ha="center", va="center", transform=ax.transAxes,
-            fontsize=12, color="#b9770e", weight="bold")
+            fontsize=11, color=pal["reset"], weight="bold")
     ax.text(0.5, 0.32, body, ha="center", va="center", transform=ax.transAxes,
-            fontsize=9, color="#7f8c8d", linespacing=1.9)
+            fontsize=8.5, color=pal["muted"], linespacing=1.9)
     return fig
 
 
@@ -170,6 +205,18 @@ def _setup_matplotlib():
             if name in available:
                 rcParams["font.sans-serif"] = [name]
                 break
+        else:
+            # 字体文件在系统里但 matplotlib 缓存没收录时，按文件名找 CJK 字体注册
+            for f in font_manager.findSystemFonts():
+                low = f.lower()
+                if "cjk" in low or "wqy" in low or "hei" in low:
+                    try:
+                        font_manager.fontManager.addfont(f)
+                        rcParams["font.sans-serif"] = [
+                            font_manager.FontProperties(fname=f).get_name()]
+                        break
+                    except Exception:
+                        continue
         rcParams["axes.unicode_minus"] = False
         return Figure
     except Exception:
@@ -230,7 +277,7 @@ def _build_device_opts(df):
     d = df[df[ch._COL_DATE] == actual]
     if d.empty:
         return [dict(_EMPTY_DEVICE)]
-    agg = (d.assign(_a=d[ch._COL_DIFF].abs())
+    agg = (d.assign(_a=d[ch._COL_DIFF].clip(lower=0))
              .groupby(ch._COL_DEVICE)["_a"].sum()
              .sort_values(ascending=False).head(50))
     opts = [dict(_EMPTY_DEVICE)]
@@ -336,6 +383,18 @@ def _device_options(arg=None):
         return _OPT_MEMO[history_dir]["device_opts"]
 
 
+def _rank_subtitle(date, scope, values):
+    """排行图副标题：日期·范围·关键结论（算得出才写结论，不硬凑）。"""
+    parts = [str(date), scope]
+    pos = sorted([v for v in values if v > 0], reverse=True)
+    if len(pos) >= 2 and pos[1] > 0 and pos[0] / float(pos[1]) >= 2:
+        ratio = pos[0] / float(pos[1])
+        parts.append("第一名是第二名的 %s 倍"
+                     % (("%.0f" % ratio) if ratio >= 10
+                        else _trim_num("%.1f" % ratio)))
+    return " · ".join(parts)
+
+
 class CrcTrendTool(BaseTool):
     id = "crc_trend"
     name = "CRC趋势分析"
@@ -439,8 +498,15 @@ class CrcTrendTool(BaseTool):
         device = (params.get("device") or "").strip()
         iface_raw = (params.get("iface") or "").strip()
         emitted = 0
-
+        warnings = []   # 部分完成原因：进摘要并让状态判 PARTIAL，不静默降级
         ctx.log("排行统计口径：%s 单日增量（%d 条记录）" % (date, len(day)))
+        # 当日负差值=计数器重置：排行只排正增长，重置单独计数提示，
+        # 不让负数混进排行冒充「改善」，也不静默吞掉
+        reset_count = int((day[ch._COL_DIFF] < 0).sum())
+        if reset_count:
+            warnings.append(
+                "%s 有 %d 个接口差值为负（计数器重置：清零/重启/回绕），"
+                "已排除出增长排行" % (date, reset_count))
         if top_n > _PER_CHART_MAX:
             ctx.log("TopN=%d 超过单图上限，实际展示前 %d 条" % (top_n, _PER_CHART_MAX),
                     level="WARN")
@@ -450,26 +516,37 @@ class CrcTrendTool(BaseTool):
             rank = ch.daily_rank(day, date=date, top_n=limit)
             if rank is not None and not rank.empty:
                 title = "%s 全局接口 CRC 差值排行 Top%d" % (date, len(rank))
-                fig = self._bar_figure(Figure, rank, top_n=limit, log_axis=log_axis)
+                fig = self._bar_figure(
+                    Figure, rank, top_n=limit, log_axis=log_axis,
+                    heading=("CRC 差值排行 Top%d" % len(rank),
+                             _rank_subtitle(date, "全局接口",
+                                            rank[ch._COL_DIFF].tolist())))
                 if fig is not None:
                     emit("chart", {"figure": fig, "title": title})
                     emitted += 1
             else:
                 ctx.log("当日无接口差值数据，跳过全局排行", level="WARN")
+                warnings.append("当日无接口差值数据，全局排行图未生成")
 
         # 2) 持续恶化接口
         if params.get("show_worsening", True):
             need = int(params.get("worsen_days", 3))
             if len(all_dates) < need:
-                ctx.log("历史仅 %d 天，不足 %d 天，无法判断持续恶化（需先累积数据）"
-                        % (len(all_dates), need), level="WARN")
+                msg = ("历史仅 %d 天，不足 %d 天，无法判断持续恶化"
+                       "（需先累积数据）" % (len(all_dates), need))
+                ctx.log(msg, level="WARN")
+                warnings.append(msg + "，持续恶化图未生成")
             else:
                 worse = ch.worsening_ifaces(df, min_days=need, top_n=limit)
                 if worse is None or worse.empty:
                     ctx.log("未发现连续 %d 天增长的接口" % need, level="WARN")
                 else:
                     title = "持续恶化接口（连续≥%d天增长）Top%d" % (need, len(worse))
-                    fig = self._worsen_figure(Figure, worse, log_axis=log_axis)
+                    fig = self._worsen_figure(
+                        Figure, worse, log_axis=log_axis,
+                        heading=("持续恶化接口 Top%d" % len(worse),
+                                 "连续≥%d天增长 · 累计增量最高 %s"
+                                 % (need, _cn_num(int(worse["累计增量"].max())))))
                     if fig is not None:
                         emit("chart", {"figure": fig, "title": title})
                         emitted += 1
@@ -482,7 +559,11 @@ class CrcTrendTool(BaseTool):
                 if rank is None or rank.empty:
                     continue
                 title = "%s 厂商 %s 接口 CRC 差值排行 Top%d" % (date, vendor, len(rank))
-                fig = self._bar_figure(Figure, rank, top_n=limit, log_axis=log_axis)
+                fig = self._bar_figure(
+                    Figure, rank, top_n=limit, log_axis=log_axis,
+                    heading=("CRC 差值排行 Top%d" % len(rank),
+                             _rank_subtitle(date, "厂商 %s" % vendor,
+                                            rank[ch._COL_DIFF].tolist())))
                 if fig is not None:
                     emit("chart", {"figure": fig, "title": title})
                     emitted += 1
@@ -496,7 +577,11 @@ class CrcTrendTool(BaseTool):
                 if rank is None or rank.empty:
                     continue
                 title = "%s 设备 %s 接口 CRC 差值排行 Top%d" % (date, dev, len(rank))
-                fig = self._bar_figure(Figure, rank, top_n=limit, log_axis=log_axis)
+                fig = self._bar_figure(
+                    Figure, rank, top_n=limit, log_axis=log_axis,
+                    heading=("CRC 差值排行 Top%d" % len(rank),
+                             _rank_subtitle(date, "设备 %s" % dev,
+                                            rank[ch._COL_DIFF].tolist())))
                 if fig is not None:
                     emit("chart", {"figure": fig, "title": title})
                     emitted += 1
@@ -521,14 +606,18 @@ class CrcTrendTool(BaseTool):
                             % (len(ifaces), "、".join(ifaces)))
             if not device:
                 ctx.log("当日无任何设备数据，无法生成走势图", level="WARN")
+                warnings.append("当日无任何设备数据，走势图未生成")
             elif not ifaces:
                 ctx.log("设备「%s」当日没有接口数据，无法生成走势图" % device, level="WARN")
+                warnings.append("设备「%s」当日没有接口数据，走势图未生成" % device)
             elif len(all_dates) < 2:
                 # 只有 1 天：画不出走势。只给一张提示卡，不要按接口各出一张
                 # （5 个接口就是 5 张一模一样的"仅 1 天"，整页都是重复提示）
                 ctx.log("历史仅 %d 天（%s），走势图需要至少 2 天数据，"
                         "本次只输出一张提示卡" % (len(all_dates), all_dates[-1]),
                         level="WARN")
+                warnings.append("历史仅 %d 天，走势图需要至少 2 天，"
+                                "本次只有提示卡" % len(all_dates))
                 emit("chart", {"figure": _insufficient_figure(Figure, len(all_dates)),
                     "title": "CRC 走势：历史数据不足（仅 %d 天）" % len(all_dates)})
                 emitted += 1
@@ -546,6 +635,8 @@ class CrcTrendTool(BaseTool):
                     if fig is None:
                         ctx.log("接口「%s」在该设备下不足 2 天数据，已跳过" % iface,
                                 level="WARN")
+                        warnings.append("接口「%s」不足 2 天数据，走势图已跳过"
+                                        % iface)
                         continue
                     emit("chart", {"figure": fig,
                                    "title": "%s / %s 的 CRC 走势" % (device, iface)})
@@ -554,14 +645,29 @@ class CrcTrendTool(BaseTool):
         ctx.log("图表生成完成：%d 张" % emitted)
         if emitted == 0:
             raise ConfigError("未生成任何图表：请检查所选日期/设备/接口是否有足够数据")
-        emit("done", {"summary": {"total": emitted, "charts": emitted}})
+        # 统计口径写清：本工具不 emit 结果行，引擎 stats.total 恒为 0；
+        # 真实工作量是历史行数/天数/设备数/图表数，全在这里自报
+        try:
+            day_devices = int(day[ch._COL_DEVICE].nunique())
+        except Exception:
+            day_devices = 0
+        emit("done", {"summary": {
+                          "total": emitted,
+                          "charts": emitted,
+                          "history_rows": len(df),
+                          "history_days": len(all_dates),
+                          "analysis_date": date,
+                          "day_records": len(day),
+                          "reset_interfaces": reset_count,
+                          "day_devices": day_devices},
+                      "warnings": warnings})
 
     @staticmethod
     def _pick_devices(day, device, max_devices):
         """确定按设备出图的设备列表：指定则单台，否则取当日差值最大的前 N 台。"""
         if device:
             return [device]
-        agg = (day.assign(_a=day[ch._COL_DIFF].abs())
+        agg = (day.assign(_a=day[ch._COL_DIFF].clip(lower=0))
                   .groupby(ch._COL_DEVICE)["_a"].sum()
                   .sort_values(ascending=False).head(max_devices))
         return agg.index.tolist()
@@ -576,7 +682,7 @@ class CrcTrendTool(BaseTool):
 
     # —— 图表构建（不绑定 canvas，线程安全）——
     @staticmethod
-    def _bar_figure(Figure, rank, top_n, log_axis=True):
+    def _bar_figure(Figure, rank, top_n, log_axis=True, heading=None):
         """单日接口差值排行条形图。rank 需含 设备名称/接口名称/CRC差值。"""
         if rank is None or rank.empty:
             return None
@@ -588,10 +694,10 @@ class CrcTrendTool(BaseTool):
                 for _, r in sub.iterrows()][::-1]
         return CrcTrendTool._draw_barh(
             Figure, rows, value_label="CRC差值", log_axis=log_axis,
-            hover_sub=lambda r: r["device"][:28])
+            hover_sub=lambda r: r["device"][:28], heading=heading)
 
     @staticmethod
-    def _worsen_figure(Figure, worse, log_axis=True):
+    def _worsen_figure(Figure, worse, log_axis=True, heading=None):
         """持续恶化接口排行：条长=累计增量，悬浮显示连续天数与最近差值。"""
         if worse is None or worse.empty:
             return None
@@ -604,95 +710,130 @@ class CrcTrendTool(BaseTool):
         return CrcTrendTool._draw_barh(
             Figure, rows, value_label="累计增量", log_axis=log_axis,
             hover_sub=lambda r: "%s\n连续 %d 天 · 最近 %d"
-                                % (r["device"][:26], r["days"], r["last"]))
+                                % (r["device"][:26], r["days"], r["last"]),
+            heading=heading)
 
     @staticmethod
-    def _draw_barh(Figure, rows, value_label, hover_sub=None, log_axis=True):
+    def _draw_barh(Figure, rows, value_label, hover_sub=None, log_axis=True,
+                   heading=None):
         """通用横向条形图：rows 已按显示顺序（下→上）排好。
 
-        log_axis：CRC 差值实测跨度 3409 ~ 6576999（3 个数量级），线性坐标下
-        除第一名外全被压成亚像素；对数坐标能把 20 条都画出来。
+        坐标口径（用户实测反馈后重做）：
+        - 标签永远带设备尾巴（N7718-01·Eth5/45），只写接口名分不清设备；
+        - 全正且跨数量级时在 log10 空间画柱：每个数量级一个刻度
+          （1千/1万/10万/100万…）全部画出来并带网格，轴左界钉在
+          最小值所在数量级，右界只留数值标注的余量，不留大片空白，
+          也绝不出现负刻度（旧 symlog 自动定界会把左界拖到负数区，
+          刻度还被稀疏到只剩一个「10万」）；
+        - 全正但跨度小或关对数时线性轴从 0 起，刻度 5 个左右；
+        - 含负值（计数器重置）才用 symlog 并显示负区，负柱橙色，
+          标注写清是重置，不冒充「改善」。
         """
         if not rows:
             return None
-        labels = [_short(r["iface"], 14) for r in rows]
-        # 不同设备常有同名接口（GE0/0/1 满天飞）：标签撞名时带上设备尾巴，
-        # 否则整列一模一样，用户分不清哪根柱子是哪台设备（悬浮才看得到太晚）
-        if len(set(labels)) < len(labels):
-            labels = ["%s·%s" % (_short(r.get("device", ""), 8), lab)
-                      if labels.count(lab) > 1 else lab
-                      for r, lab in zip(rows, labels)]
+        labels = ["%s·%s" % (_device_tail(r.get("device", "")),
+                             _short(r["iface"], 14)) for r in rows]
         values = [r["value"] for r in rows]
-        use_log = bool(log_axis) and len(values) > 1 and any(v != 0 for v in values)
+        pos = [v for v in values if v > 0]
+        has_neg = any(v < 0 for v in values)
+        use_log = (bool(log_axis) and not has_neg and len(pos) == len(values)
+                   and len(values) > 1 and max(pos) / float(min(pos)) >= 10)
 
-        # 用 constrained_layout 自动分配留白：卡片宽度/高度由界面决定，
-        # 手动按比例算边距在宽卡片上会留出一大片死白（曾出现左半屏全空）。
-        # 悬浮提示框已 set_in_layout(False)，不会参与布局，所以鼠标移动时不会跳动。
-        fig = Figure(figsize=(4.2, 2.85), layout="constrained")
+        pal = cs.palette()
+        fig = Figure(figsize=(5.2, 3.1), layout="constrained",
+                     facecolor=pal["bg"])
         ax = fig.add_subplot(111)
-        colors = ["#e74c3c" if v > 0 else "#27ae60" for v in values]
-        ax.barh(range(len(labels)), values, color=colors, height=0.72)
-        ax.set_yticks(range(len(labels)))
-        ax.set_yticklabels(labels, fontsize=7)
-        ax.set_xlabel(value_label + ("（对数坐标）" if use_log else ""),
-                      fontsize=8)
-        ax.tick_params(axis="x", labelsize=6.5)
-        ax.grid(axis="x", alpha=0.3)
-        # x 轴：只放 3 个刻度 + 万/亿简写。卡片宽度只有 300 多像素，
-        # 5 个「300万」这样的刻度必然首尾相撞
-        from matplotlib.ticker import (FuncFormatter, MaxNLocator, FixedLocator,
-                                       NullFormatter, NullLocator)
+        # 仪表盘风：前三名红/橙/黄突出，其余蓝；重置橙+斜纹
+        # （与第 2 名同色，靠斜纹和「（重置）」文字区分），零灰
+        colors, rank_of = cs.rank_colors(values)
+        from matplotlib.ticker import (FixedLocator, FuncFormatter,
+                                       MaxNLocator, NullFormatter,
+                                       NullLocator)
         if use_log:
-            # symlog 而不是 log：接口差值可能是 0 或负数（CRC 回落），
-            # 纯 log 轴遇到非正值会直接把这根柱子丢掉甚至报错。
-            # linthresh=1 让 |x|<1 走线性，其余按对数，正值区与 log 等价。
+            logs = [math.log10(v) for v in values]
+            lo = math.floor(min(logs))
+            if 10 ** lo == min(values):
+                lo -= 1        # 最小值正好在刻度上时柱长为 0，左界再退一级
+            hi = max(logs) + 0.55    # 只留数值标注余量，右侧不留大片空白
+            if hi - lo < 2:
+                lo = hi - 2
+            ax.barh(range(len(labels)), [x - lo for x in logs], left=lo,
+                    color=colors, height=cs.BAR_HEIGHT)
+            ax.set_xlim(lo, hi)
+            ticks = [k for k in range(int(math.ceil(lo)),
+                                      int(math.floor(hi)) + 1)]
+            ax.xaxis.set_major_locator(FixedLocator(ticks))
+            ax.xaxis.set_major_formatter(
+                FuncFormatter(lambda x, _p=None: _axis_num(10 ** int(round(x)))))
+            minor = [k + math.log10(m) for k in ticks for m in range(2, 10)
+                     if lo < k + math.log10(m) < hi]
+            ax.xaxis.set_minor_locator(FixedLocator(minor))
+            ax.xaxis.set_minor_formatter(NullFormatter())
+            cs.style_axes(ax, grid_axis="x")
+            ax.grid(axis="x", which="minor", color=pal["grid"],
+                    linewidth=0.5, alpha=0.55)
+            for i, (v, x) in enumerate(zip(values, logs)):
+                ax.text(x + 0.04, i, _cn_num(v), va="center", ha="left",
+                        fontsize=cs.FS_NOTE, color=pal["text"],
+                        fontweight="bold" if rank_of.get(i, 99) < 3 else "normal",
+                        clip_on=False)
+        elif has_neg:
+            # 负差值=计数器重置：symlog 显示负区，刻度含负数量级和 0
+            ax.barh(range(len(labels)), values, color=colors, height=cs.BAR_HEIGHT)
             ax.set_xscale("symlog", linthresh=1.0)
-            # 全为正数时把左边界收到最小值的一半：symlog 默认会把 0 也纳入视野，
-            # 左边 0~最小值 那段是空的（线性区），白白浪费 10%~20% 的轴宽
-            if min(values) > 0:
-                ax.set_xlim(min(values) * 0.5, max(values) * 2.5)
-            else:
-                # 有 0 或负值时也把左边界钉死：交给 symlog 自动定界的话，
-                # 左边界会落到 -1e-9 一带，接着按 log10 数量级挑刻度就会算出
-                # k0=-9，最终整根轴只剩 "0" 和 "1,000" 两个标签。
-                ax.set_xlim(min(0, min(values)) - 1, max(values) * 2.5)
-            # 刻度自己挑：LogLocator(numticks=4) 在 127px 宽的轴上照样吐 6 个，
-            # 标签直接叠成 "100万100万100万"。这里每个数量级取一个，最多 3 个。
-            lo, hi = ax.get_xlim()
-            k0 = int(math.floor(math.log10(max(lo, 1.0))))
-            k1 = int(math.ceil(math.log10(max(hi, 1e-9))))
-            ks = list(range(k0, k1 + 1))
-            if len(ks) > 3:
-                step = int(math.ceil(len(ks) / 3.0))
-                ks = ks[::step]
-            ax.xaxis.set_major_locator(FixedLocator([10 ** k for k in ks]))
+            lo_v, hi_v = min(values), max(values)
+            ax.set_xlim(lo_v * 2.5 if lo_v < 0 else -1,
+                        hi_v * 2.5 if hi_v > 0 else 1)
+            ticks = []
+            for bound, sign in ((abs(lo_v), -1), (hi_v, 1)):
+                if bound >= 10:
+                    ticks += [sign * 10 ** k for k in
+                              range(1, int(math.floor(math.log10(bound))) + 1)]
+            ticks = sorted(set(ticks + [0]))
+            ax.xaxis.set_major_locator(FixedLocator(ticks))
+            ax.xaxis.set_major_formatter(
+                FuncFormatter(lambda x, _p=None: _axis_num(x)))
             ax.xaxis.set_minor_locator(NullLocator())
             ax.xaxis.set_minor_formatter(NullFormatter())
-            ax.grid(axis="x", which="minor", alpha=0.0)
+            cs.style_axes(ax, grid_axis="x")
+            ax.axvline(0, color=pal["axis"], lw=0.8, ls="--", alpha=0.8)
+            for i, v in enumerate(values):
+                note = _cn_num(v) + ("（重置）" if v < 0 else "")
+                ax.text(v * 1.18 if v > 0 else (v * 1.18 if v < 0 else 1.2),
+                        i, note, va="center",
+                        ha="left" if v >= 0 else "right",
+                        fontsize=cs.FS_NOTE, color=pal["text"],
+                        fontweight="bold" if rank_of.get(i, 99) < 3 else "normal",
+                        clip_on=False)
         else:
-            _ensure_span(ax, "x")
-            ax.xaxis.set_major_locator(MaxNLocator(nbins=3, integer=True))
-        ax.xaxis.set_major_formatter(FuncFormatter(_cn_num))
-        for spine in ("top", "right"):
-            ax.spines[spine].set_visible(False)
-
-        # 柱端数值标注：不用悬浮也能读数（万/亿简写，完整值在悬浮里）。
-        # 对数轴上标注位置按倍数偏移，线性轴按跨度比例偏移。
-        lo_x, hi_x = ax.get_xlim()
-        for i, v in enumerate(values):
-            if use_log and v > 0:
-                x = v * 1.18
-            elif v >= 0:
-                x = v + (hi_x - lo_x) * 0.015
-            else:
-                x = v - (hi_x - lo_x) * 0.015
-            ax.text(x, i, _cn_num(v), va="center",
-                    ha="left" if v >= 0 else "right",
-                    fontsize=6.5, color="#555555")
+            # 线性轴从 0 起：柱长比例真实，右界只留标注余量
+            ax.barh(range(len(labels)), values, color=colors, height=cs.BAR_HEIGHT)
+            hi_v = max(values) if values else 0
+            ax.set_xlim(0, hi_v * 1.22 if hi_v > 0 else 1)
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
+            ax.xaxis.set_major_formatter(
+                FuncFormatter(lambda x, _p=None: _axis_num(x)))
+            cs.style_axes(ax, grid_axis="x")
+            for i, v in enumerate(values):
+                ax.text(v + hi_v * 0.015, i, _cn_num(v), va="center",
+                        ha="left", fontsize=cs.FS_NOTE, color=pal["text"],
+                        fontweight="bold" if rank_of.get(i, 99) < 3 else "normal",
+                        clip_on=False)
+        for patch, v in zip(ax.patches, values):
+            if v < 0:
+                patch.set_hatch("///")
+                patch.set_edgecolor(pal["card"])
+        ax.set_yticks(range(len(labels)))
         # 排名序号（rows 是下→上显示序，最后一行是第 1 名）
         labels = ["%d. %s" % (len(rows) - i, lab)
                   for i, lab in enumerate(labels)]
-        ax.set_yticklabels(labels, fontsize=7)
+        ax.set_yticklabels(labels, fontsize=cs.FS_TICK, color=pal["text"])
+        for i, tick_label in enumerate(ax.get_yticklabels()):
+            if rank_of.get(i, 99) < 3:
+                tick_label.set_fontweight("bold")
+        ax.set_xlabel(value_label + ("（对数坐标）" if use_log else ""))
+        if heading:
+            cs.set_heading(fig, heading[0], heading[1])
 
         items = []
         for r, lab in zip(rows, labels):
@@ -705,75 +846,113 @@ class CrcTrendTool(BaseTool):
 
     @staticmethod
     def _trend_figure(Figure, df, device, iface):
-        """单个接口的每日 CRC 走势（左轴：当日差值柱 + 右轴：当日累计线）。
+        """单个接口的每日 CRC 走势（左轴：当日差值柱 + 右轴：区间累计增量线）。
 
-        差值画柱、累计画线：两条都画折线的话，累计值本质是差值的逐日累加，
-        形状几乎一样，在图上完全重叠，看不出哪条是哪条。
+        累计口径用「区间累计增量」：从首日差值起只累加正增长。
+        以前画 CRC 绝对值（动辄两千多万），相对每日差值几乎是平线，
+        末端标注还和柱值重叠，看不出趋势。重置日差值为负，不计入
+        累计、线在该点断开并标注「重置」。
         """
         trend = ch.iface_trend(df, device, iface)
         if trend.empty or len(trend) < 2:
-            # 单点构不成走势，直接跳过（由调用方出一张总的提示卡）
             return None
         dates = trend[ch._COL_DATE].tolist()
         diff = trend[ch._COL_DIFF].tolist()
-        today = trend[ch._COL_TODAY].tolist()
         xs = list(range(len(dates)))
+        # 区间累计增量：只累加正增长，重置（负差值）不扣减
+        cum, running = [], 0
+        for v in diff:
+            if v > 0:
+                running += v
+            cum.append(running)
 
-        # 竖一点的比例：卡片本身就是竖长形，横向铺满会被压成一条
-        fig = Figure(figsize=(3.6, 3.0), layout="constrained")
+        pal = cs.palette()
+        fig = Figure(figsize=(3.6, 3.0), layout="constrained",
+                     facecolor=pal["bg"])
         ax1 = fig.add_subplot(111)
-        bar_colors = ["#e74c3c" if v > 0 else "#27ae60" for v in diff]
-        ax1.bar(xs, diff, width=0.55, color=bar_colors, alpha=0.85,
-                label="每日差值")
-        ax1.set_ylabel("每日差值（个）", color="#e74c3c", fontsize=8)
-        ax1.tick_params(axis="y", labelcolor="#e74c3c", labelsize=7)
-        ax1.tick_params(axis="x", labelsize=7)
-        ax1.grid(alpha=0.3, axis="y")
+        bar_colors = [pal["primary"] if v > 0 else
+                      (pal["reset"] if v < 0 else pal["zero"]) for v in diff]
+        # 柱宽按天数自适应调窄（0.32~0.38），天数少不画成大色块
+        bars = ax1.bar(xs, diff,
+                       width=cs.bar_width(len(xs), fig.get_figwidth()),
+                       color=bar_colors, label="每日差值")
+        for patch, v in zip(bars, diff):
+            if v < 0:      # 重置柱斜纹，与橙色累计线/第2名色区分
+                patch.set_hatch("///")
+                patch.set_edgecolor(pal["card"])
+        ax1.set_ylabel("每日差值（个）")
+        cs.style_axes(ax1, grid_axis="y")
 
         ax2 = ax1.twinx()
-        ax2.plot(xs, today, marker="s", ms=3.5, lw=1.6,
-                 color="#3498db", label="CRC累计")
-        ax2.set_ylabel("CRC累计（个）", color="#3498db", fontsize=8)
-        ax2.tick_params(axis="y", labelcolor="#3498db", labelsize=7)
-        # 折线压到柱子之上，避免被柱遮住
+        # 累计线在重置日断开：清零当天的点画出来会误读成趋势拐点
+        cum_plot = [float("nan") if v < 0 else float(c)
+                    for v, c in zip(diff, cum)]
+        ax2.plot(xs, cum_plot, marker="o", ms=cs.MARKER_SIZE,
+                 lw=cs.LINE_WIDTH, color=pal["cum"],
+                 label="区间累计增量")
+        ax2.set_ylabel("区间累计增量（个）")
+        cs.style_axes(ax2, grid_axis=None)
+        # 双轴图右轴是信息轴：右边框保留浅灰，上边框去掉
+        ax2.spines["right"].set_visible(True)
+        ax2.spines["right"].set_color(pal["axis"])
         ax2.set_zorder(ax1.get_zorder() + 1)
         ax2.patch.set_visible(False)
 
-        # 明细图左右各挂一个 y 轴标签，坐标区窄：日期最多 4 个、斜排防重叠
         ticks = _tick_positions(len(dates), 4)
         ax1.set_xticks(ticks)
-        ax1.set_xticklabels([dates[i][-5:] for i in ticks], fontsize=7,
-                            rotation=30, ha="left")
-        ax1.axhline(0, color="#888888", lw=0.6, ls="--", alpha=0.7)
-        # 双轴都用万/亿简写，避免窄图刻度重叠；范围退化时撑开，防止 0 0 0 0 0
+        ax1.set_xticklabels([dates[i][-5:] for i in ticks],
+                            fontsize=cs.FS_TICK, rotation=30, ha="left")
+        ax1.axhline(0, color=pal["axis"], lw=0.8, ls="--", alpha=0.8)
         from matplotlib.ticker import FuncFormatter, MaxNLocator
-        _ensure_span(ax1, "y")
-        _ensure_span(ax2, "y")
+        # 全正数据 y 轴下限钉 0；只有真有负差值（重置）才显示负区
+        d_lo, d_hi = min(diff), max(diff)
+        ax1.set_ylim(0 if d_lo >= 0 else d_lo * 1.3,
+                     d_hi * 1.22 if d_hi > 0 else 1)
+        # 累计增量是非负量：右轴下限永远钉 0，留足标注余量
+        ax2.set_ylim(0, max(cum) * 1.22 if cum and max(cum) > 0 else 1)
+        for x, v in zip(xs, diff):
+            if v < 0:
+                ax1.annotate("重置", (x, v), textcoords="offset points",
+                             xytext=(0, -11), ha="center",
+                             fontsize=cs.FS_NOTE, color=pal["reset"])
         for axis in (ax1.yaxis, ax2.yaxis):
             axis.set_major_locator(MaxNLocator(nbins=4, integer=True))
             axis.set_major_formatter(FuncFormatter(_cn_num))
 
         h1, l1 = ax1.get_legend_handles_labels()
         h2, l2 = ax2.get_legend_handles_labels()
-        # 图例放到坐标区上方横排：卡片是竖长形，图例放在轴内会压住右侧刻度
-        ax1.legend(h1 + h2, l1 + l2, fontsize=7, loc="lower left",
-                   bbox_to_anchor=(0.0, 1.01), ncol=2, frameon=False,
-                   handlelength=1.2, columnspacing=0.9, borderaxespad=0.1)
-        ax1.spines["top"].set_visible(False)
+        legend = ax1.legend(h1 + h2, l1 + l2, loc="lower left",
+                            bbox_to_anchor=(0.0, 1.01), ncol=2,
+                            frameon=False, handlelength=1.4,
+                            handletextpad=0.4, columnspacing=1.0,
+                            borderaxespad=0.1)
+        cs.style_legend(legend)
 
-        # 末点标注最新差值/累计，一眼看到当前状态，不用悬浮逐点找
+        # 末点标注错开：柱值标柱顶上方，累计标线端下方，不再重叠
         if xs:
             ax1.annotate(_cn_num(diff[-1]), (xs[-1], diff[-1]),
-                         textcoords="offset points", xytext=(0, 4),
-                         ha="center", fontsize=7, color="#e74c3c")
-            ax2.annotate(_cn_num(today[-1]), (xs[-1], today[-1]),
-                         textcoords="offset points", xytext=(0, 4),
-                         ha="center", fontsize=7, color="#3498db")
+                         textcoords="offset points", xytext=(0, 5),
+                         ha="center", fontsize=cs.FS_NOTE,
+                         fontweight="bold", color=pal["text"])
+            if diff[-1] >= 0:
+                ax2.annotate(_cn_num(cum[-1]), (xs[-1], cum[-1]),
+                             textcoords="offset points", xytext=(0, -14),
+                             ha="center", fontsize=cs.FS_NOTE,
+                             fontweight="bold", color=pal["cum"],
+                             bbox=dict(boxstyle="round,pad=0.25",
+                                       facecolor=pal["bg"], alpha=0.85,
+                                       edgecolor="none"))
+        cs.set_heading(fig, "CRC 走势",
+                       "%s / %s · %s ~ %s · 区间累计增量 %s"
+                       % (device, iface, dates[0], dates[-1],
+                          _cn_num(cum[-1] if cum else 0)))
         fig._ntk_hover = {
             "horizontal": False,
             "value_label": "CRC差值",
             "items": [{"title": dates[i],
-                       "sub": "累计 %s" % today[i],
+                       "sub": "区间累计增量 %s%s" % (
+                           cum[i],
+                           "（计数器重置）" if diff[i] < 0 else ""),
                        "value": diff[i]} for i in range(len(dates))],
         }
         return fig
@@ -799,46 +978,73 @@ class CrcTrendTool(BaseTool):
             return None          # 不足两个接口就没有"对比"可言
 
         from matplotlib.ticker import FuncFormatter, MaxNLocator
-        fig = Figure(figsize=(3.6, 3.0), layout="constrained")
+        pal = cs.palette()
+        fig = Figure(figsize=(3.6, 3.0), layout="constrained",
+                     facecolor=pal["bg"])
         ax = fig.add_subplot(111)
         xs = list(range(len(dates)))
         # 颜色+标记形状双通道区分：颜色相近时靠形状也能分辨（色觉友好）
-        palette = ["#e74c3c", "#3498db", "#27ae60", "#9b59b6", "#e67e22",
-                   "#16a085", "#c0392b", "#2c3e50", "#d4ac0d", "#7d3c98"]
+        palette = pal["series"]
         markers = ["o", "s", "^", "D", "v", "P", "X", "*", "h", "+"]
         chart_series = []
+        end_labels = []
         for idx, (ifc, tr) in enumerate(series):
             m = dict(zip(tr[ch._COL_DATE].tolist(), tr[ch._COL_DIFF].tolist()))
             # 某天该接口缺数据时留空（NaN）：折线断开，比补 0 更诚实
             ys = [m.get(d, float("nan")) for d in dates]
             color = palette[idx % len(palette)]
-            ax.plot(xs, ys, marker=markers[idx % len(markers)], ms=3.5,
-                    lw=1.6, color=color, label=_short(ifc, 12))
-            # 线尾标注最新值：图例颜色对不上时也能直接认线
+            ax.plot(xs, ys, marker=markers[idx % len(markers)],
+                    ms=cs.MARKER_SIZE, lw=cs.LINE_WIDTH,
+                    color=color, label=_short(ifc, 12))
+            # 线尾标注最新值：先收集，画完统一错开（小值挤在轴底会叠字）
             last = [(x, y) for x, y in zip(xs, ys) if y == y]
             if last:
-                ax.annotate(_cn_num(last[-1][1]), last[-1],
-                            textcoords="offset points", xytext=(3, 3),
-                            fontsize=6.5, color=color)
+                end_labels.append((last[-1][0], last[-1][1], color))
             chart_series.append({
                 "label": _short(ifc, 12),
                 "points": [[x, y] for x, y in zip(xs, ys) if y == y]})
-        ax.set_ylabel("每日差值（个）", fontsize=8)
-        ax.grid(alpha=0.3, axis="y")
-        ax.axhline(0, color="#888888", lw=0.6, ls="--", alpha=0.7)
+        ax.set_ylabel("每日差值（个）")
+        # 全正数据下限钉 0，不出现负刻度；真有负差值（重置）才显示负区
+        all_y = [y for _ifc, tr in series
+                 for y in tr[ch._COL_DIFF].tolist()]
+        if all_y and min(all_y) >= 0:
+            ax.set_ylim(0, max(all_y) * 1.18 if max(all_y) > 0 else 1)
+        elif all_y:
+            # 真有负差值（重置）才显示负区，上下界都钉死不靠自动定界
+            ax.set_ylim(min(all_y) * 1.25,
+                        max(all_y) * 1.18 if max(all_y) > 0 else 1)
+        else:
+            ax.set_ylim(0, 1)
+        cs.style_axes(ax, grid_axis="y")
+        ax.axhline(0, color=pal["axis"], lw=0.8, ls="--", alpha=0.8)
+        # 线尾标注按值排序逐个抬高，相邻太近时错开一档不叠字
+        y_span = ax.get_ylim()[1] - ax.get_ylim()[0] or 1
+        placed = []
+        for ex, ey, color in sorted(end_labels, key=lambda t: t[1]):
+            dy = 3
+            while any(abs((ey + dy / 72.0 * y_span / 3.0) - py) < y_span * 0.035
+                      for py in placed):
+                dy += 9
+            placed.append(ey + dy / 72.0 * y_span / 3.0)
+            ax.annotate(_cn_num(ey), (ex, ey),
+                        textcoords="offset points", xytext=(4, dy),
+                        fontsize=cs.FS_NOTE, fontweight="bold",
+                        color=color)
         ticks = _tick_positions(len(dates), 3)
         ax.set_xticks(ticks)
-        ax.set_xticklabels([dates[i][-5:] for i in ticks], fontsize=7)
-        ax.tick_params(axis="y", labelsize=7)
-        _ensure_span(ax, "y")
+        ax.set_xticklabels([dates[i][-5:] for i in ticks],
+                           fontsize=cs.FS_TICK)
         ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
         ax.yaxis.set_major_formatter(FuncFormatter(_cn_num))
         # 图例单列放在坐标区左上：接口名横排 3 个就要 300px+，
         # 比卡片还宽，constrained_layout 会把坐标区压成一条竖线（实测只剩 10px 宽）
-        ax.legend(fontsize=6.5, loc="upper left", ncol=1, frameon=True,
-                  framealpha=0.85, edgecolor="#dddddd", handlelength=1.2,
-                  borderpad=0.3, labelspacing=0.35)
-        ax.spines["top"].set_visible(False)
+        legend = ax.legend(loc="upper left", ncol=1, frameon=False,
+                           handlelength=1.4, handletextpad=0.4,
+                           borderaxespad=0.1, labelspacing=0.35)
+        cs.style_legend(legend)
+        cs.set_heading(fig, "多接口 CRC 走势对比",
+                       "%s · %d 个接口 · %s ~ %s"
+                       % (device, len(series), dates[0], dates[-1]))
         # 给 Rust UI 的结构化数据：以前没挂数据，对比图在 Rust 版直接消失
         fig._ntk_chart = {
             "kind": "line", "series": chart_series,

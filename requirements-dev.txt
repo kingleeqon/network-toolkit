@@ -1,4 +1,3 @@
-# 开发/测试依赖（现场部署不用装）
-# 入库回归测试用标准库 unittest 也能跑：python -m unittest discover -s tests
-
-pytest>=7.0,<9            # 单测（可选，unittest 亦可）
+# ASCII only: pip on Windows decodes this file with the locale codec,
+# UTF-8 comments crash pip install on non-UTF8 locales. See README.
+pytest>=7.0,<9
