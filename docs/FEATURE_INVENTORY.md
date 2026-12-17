@@ -74,7 +74,7 @@
 |---|---|---|---|---|
 | `batch_backup` | 设备配置备份 | devices:device_list(必); concurrency:int(10,1-50); timeout:int(30,5-300); archive_dir:dir | 7 | 默认(result/log/summary) |
 | `crc_compare` | 接口CRC对比分析 | auto_root:dir; yesterday_dir:dir; today_dir:dir; out_dir:dir | 9 | result/log/summary |
-| `crc_trend` | CRC趋势分析 | date:choice(动态); show_global:bool(T); show_worsening:bool(T); worsen_days:int(3,2-30); show_vendor:bool(F); show_device:bool(F); device:choice(动态); max_devices:int(5,1-30); show_trend:bool(F); iface:text; top_n:int(20,1-100); log_axis:bool(T) | 3 | chart/log/summary |
+| `crc_trend` | CRC趋势分析 | history_dir:dir(可选,留空默认output/crc_compare); date:choice(动态,跟随历史目录); show_global:bool(T); show_worsening:bool(T); worsen_days:int(3,2-30); show_vendor:bool(F); show_device:bool(F); device:choice(动态,跟随历史目录); max_devices:int(5,1-30); show_trend:bool(F); iface:text; top_n:int(20,1-100); log_axis:bool(T) | 3 | chart/log/summary |
 | `iface_collect` | 接口信息采集 | devices:device_list(必); concurrency:int(5,1-50); timeout:int(40,5-300); archive_dir:dir; backup_config:bool(F); backup_dir:dir | 7 | 默认 |
 | `iface_desc` | 接口描述采集 | devices:device_list(必); concurrency:int(10,1-50); timeout:int(30,5-300) | 6 | 默认 |
 | `demo_scan` | 演示：批量模拟采集 | count:int(20,1-200); concurrency:int(10,1-50); fail_rate:int(15,0-100) | 6 | 默认 |
@@ -84,7 +84,7 @@
 | 工具 id | 名称 | 参数 | 结果列数 | 输出标签页 |
 |---|---|---|---|---|
 | `host_scan` | 网段存活IP扫描 | network:text(必,192.168.1.0/24); timeout_ms:int(600,100-3000); concurrency:int(64,1-256); ttl:int(255,1-255) | 7 | hostscan/result/log/summary |
-| `ping_check` | 批量 Ping 检测 | target_mode:choice(单主机/多主机/网段/设备清单); single_target:text; multi_targets:text(multiline,span2); cidr:text; devices:device_list; engine:choice(系统ping/pythonping); run_mode:choice(持续ping/指定包数); packet_size:int(64,32-1024); ttl:int(255,1-255); timeout_ms:int(500,100-2000); interval_ms:int(1500,100-10000); dns_attempts:int(3,1-5); chart_refresh_ms:int(500,100-5000); duration_sec:int(60,1-3600); packet_count:int(4,1-20); concurrency:int(20,1-100) | 16 | result/chart/log/summary |
+| `ping_check` | 批量 Ping 检测 | target_mode:choice(单主机/多主机/网段/设备清单); single_target:text; multi_targets:text(multiline,span2); cidr:text; devices:device_list; engine:choice(系统ping/pythonping); run_mode:choice(指定包数(默认)/持续ping); packet_size:int(64,32-1024); ttl:int(255,1-255); timeout_ms:int(500,100-2000); interval_ms:int(1500,100-10000); dns_attempts:int(3,1-5); chart_refresh_ms:int(500,100-5000); duration_sec:int(60,1-3600); packet_count:int(4,1-20); concurrency:int(20,1-100) | 16 | result/chart/log/summary |
 
 ### 解析类 / 会话管理类 / 检查类 / 工具类
 
