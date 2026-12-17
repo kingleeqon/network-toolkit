@@ -44,7 +44,7 @@ class Device:
     hostname: str = ""
     vendor: str = ""
     protocol: str = "ssh"
-    port: int = 22
+    port: int = 0   # 0=未指定，导入时按协议填 22/23（默认 22 会顶掉 telnet 的 23）
     credential_ref: str = ""
     username: str = ""          # 清单里直接带的登录用户名
     password: str = ""          # 清单里直接带的登录密码（只在内存里，不落盘/不进日志）
