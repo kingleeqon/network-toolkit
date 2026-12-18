@@ -25,7 +25,9 @@ jobs:
             Invoke-WebRequest https://github.com/mmozeiko/build-mesa/releases/download/26.3.2/mesa-llvmpipe-x64-26.3.2.7z -OutFile mesa.7z
             python -m py7zr x mesa.7z mesa
             Get-ChildItem -Recurse mesa | ForEach-Object { Write-Host $_.FullName }
-            Copy-Item mesa/opengl32.dll rust-ui/dist/opengl32.dll
+            $dll = Get-ChildItem -Recurse -Filter opengl32.dll | Select-Object -First 1
+            if (-not $dll) { throw 'opengl32.dll not found after extract' }
+            Copy-Item $dll.FullName rust-ui/dist/opengl32.dll
             Get-Item rust-ui/dist/opengl32.dll
           } catch {
             Write-Host "::error::mesa step failed: $_"
