@@ -9,7 +9,6 @@ def shot(name):
 
 p = subprocess.Popen([r"rust-ui\dist\network-toolkit-ui.exe"])
 time.sleep(12)
-pyautogui.click(977, 95)  # 最大化
 time.sleep(2)
 shot("shot-0-home.png")
 tools = [
