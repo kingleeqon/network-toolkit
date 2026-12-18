@@ -9,13 +9,15 @@ def shot(name):
 
 p = subprocess.Popen([r"rust-ui\dist\network-toolkit-ui.exe"])
 time.sleep(12)
-pyautogui.click(500, 130)  # 先聚焦窗口
+pyautogui.click(500, 130)
 time.sleep(1)
-shot("shot-0-home.png")
-for name, x, y in [("crc-trend",175,315),("crc-compare",175,345),("ping",170,505)]:
-    pyautogui.click(x, y)
-    time.sleep(2)
-    shot(f"shot-{name}.png")
-# ping 表单：主机输入框与运行按钮位置待截图校准，先只截图
+# 用搜索框定位 Ping
+pyautogui.click(200, 225)
+pyautogui.typewrite("ping", interval=0.1)
+time.sleep(1)
+shot("shot-search-ping.png")
+pyautogui.click(170, 315)
+time.sleep(2)
+shot("shot-ping.png")
 print("alive", p.poll() is None)
 p.kill()
