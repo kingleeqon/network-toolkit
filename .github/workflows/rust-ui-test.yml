@@ -21,16 +21,16 @@ jobs:
       - name: mesa software opengl
         shell: pwsh
         run: |
-          $rel = Invoke-RestMethod https://api.github.com/repos/mmozeiko/build-mesa/releases/latest
-          $asset = $rel.assets | Where-Object { $_.name -like "mesa-llvmpipe-x64-*.7z" } | Select-Object -First 1
-          Write-Host $asset.name
-          Invoke-WebRequest $asset.browser_download_url -OutFile mesa.7z
-          python -c "import py7zr; py7zr.SevenZipFile(\"mesa.7z\").extractall(\"mesa\")"
-          Get-ChildItem -Recurse mesa | ForEach-Object { $_.FullName }
-          $dll = Get-ChildItem -Recurse mesa -Filter opengl32*.dll | Select-Object -First 1
-          if (-not $dll) { throw "no opengl dll in mesa package" }
-          Copy-Item $dll.FullName rust-ui/dist/opengl32.dll
-          Get-Item rust-ui/dist/opengl32.dll
+          try {
+            Invoke-WebRequest https://github.com/mmozeiko/build-mesa/releases/download/26.3.2/mesa-llvmpipe-x64-26.3.2.7z -OutFile mesa.7z
+            python -m py7zr x mesa.7z mesa
+            Get-ChildItem -Recurse mesa | ForEach-Object { Write-Host $_.FullName }
+            Copy-Item mesa/opengl32.dll rust-ui/dist/opengl32.dll
+            Get-Item rust-ui/dist/opengl32.dll
+          } catch {
+            Write-Host "::error::mesa step failed: $_"
+            exit 1
+          }
       - name: launch and screenshot
         shell: pwsh
         run: |
