@@ -24,7 +24,7 @@ time.sleep(2)
 root = os.path.abspath("crcdata")
 for y, path in [(285, os.path.join(root, "2026-12-13")), (320, os.path.join(root, "2026-12-14"))]:
     pyautogui.click(700, y)
-    pyautogui.typewrite(path, interval=0.01)
+    import subprocess as sp; sp.run(["clip"], input=path.encode()); pyautogui.hotkey("ctrl","v")
     time.sleep(0.5)
 pyautogui.click(360, 480)  # 运行
 for _ in range(90):
