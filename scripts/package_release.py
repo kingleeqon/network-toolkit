@@ -12,6 +12,13 @@ vendor_profiles.example.json，程序缺本地版时自动回退用它）。
 """
 import sys
 import zipfile
+
+# runner 控制台可能是 cp1252，打印中文会 UnicodeEncodeError 把打包步骤判失败
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
