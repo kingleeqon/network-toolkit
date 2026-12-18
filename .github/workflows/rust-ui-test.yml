@@ -1,0 +1,48 @@
+name: rust-ui-test
+on:
+  workflow_dispatch:
+  push:
+    branches: [fix/rust-ui-native-picker]
+permissions:
+  contents: write
+jobs:
+  ui:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+      - name: install deps
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install py7zr pillow pyautogui
+      - name: mesa software opengl
+        shell: pwsh
+        run: |
+          try {
+            Invoke-WebRequest https://github.com/mmozeiko/build-mesa/releases/download/26.3.2/mesa-llvmpipe-x64-26.3.2.7z -OutFile mesa.7z
+            7z x mesa.7z -omesa -y
+            Get-ChildItem -Recurse mesa | ForEach-Object { Write-Host $_.FullName }
+            $dll = Get-ChildItem -Recurse -Filter opengl32.dll | Select-Object -First 1
+            if (-not $dll) { throw 'opengl32.dll not found after extract' }
+            Copy-Item $dll.FullName rust-ui/dist/opengl32.dll
+            Get-Item rust-ui/dist/opengl32.dll
+          } catch {
+            Write-Host "::error::mesa step failed: $_"
+            exit 1
+          }
+      - name: launch click and screenshot
+        shell: pwsh
+        run: |
+          python scripts/ui_test.py
+          Get-ChildItem shot-*.png
+      - name: commit screenshot
+        shell: pwsh
+        run: |
+          git config user.name github-actions
+          git config user.email actions@github.com
+          git add shot-*.png
+          git commit -m "ci: rust ui screenshot [skip ci]" || echo nothing
+          git push
