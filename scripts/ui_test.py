@@ -1,7 +1,7 @@
-import time, subprocess, os, sys
+import time, subprocess, os, sys, ctypes
 import pyautogui
+from PIL import ImageGrab
 
-# 合成同规模 CRC 数据（661 台/天），不使用真实数据
 for day, base in [("2026-12-13", 1000), ("2026-12-14", 1600)]:
     d = os.path.join("crcdata", day)
     os.makedirs(d, exist_ok=True)
@@ -13,23 +13,29 @@ for day, base in [("2026-12-13", 1000), ("2026-12-14", 1600)]:
 
 p = subprocess.Popen([r"rust-ui\dist\network-toolkit-ui.exe"])
 time.sleep(12)
-assert p.poll() is None, "exe exited early"
-print("::notice::rust ui launched and alive")
-pyautogui.click(500, 130)
-time.sleep(1)
-# CRC 对比
+assert p.poll() is None
+print("::notice::rust ui launched")
+# 找窗口并移到左上角固定尺寸
+user32 = ctypes.windll.user32
+hwnd = user32.FindWindowW(None, "network-toolkit(Rust UI)")
+print("::notice::hwnd", hwnd)
+if hwnd:
+    user32.MoveWindow(hwnd, 0, 0, 1024, 740, True)
+    user32.SetForegroundWindow(hwnd)
+time.sleep(2)
+ImageGrab.grab().save("ui-debug.png")
 pyautogui.click(175, 345)
 time.sleep(2)
-# 昨日/今日目录输入框（按表单布局）
 root = os.path.abspath("crcdata")
 for y, path in [(285, os.path.join(root, "2026-12-13")), (320, os.path.join(root, "2026-12-14"))]:
     pyautogui.click(700, y)
-    import subprocess as sp; sp.run(["clip"], input=path.encode()); pyautogui.hotkey("ctrl","v")
+    subprocess.run(["clip"], input=path.encode())
+    pyautogui.hotkey("ctrl", "v")
     time.sleep(0.5)
-pyautogui.click(360, 480)  # 运行
+ImageGrab.grab().save("ui-debug2.png")
+pyautogui.click(360, 480)
 for _ in range(90):
     time.sleep(2)
-    # 结果文件落盘即视为跑完
     found = []
     for dp, _, fs in os.walk("output"):
         found += [f for f in fs if f.endswith(".xlsx")]
@@ -37,13 +43,7 @@ for _ in range(90):
         print("::notice::crc compare produced", found)
         break
 else:
-    print("::error::crc compare no result file in 180s")
-    for dp,_,fs in os.walk("output"):
-        print("::error::output",dp,fs[:5])
-        for fn in fs:
-            if fn.endswith(".log"):
-                print("::error::log",open(os.path.join(dp,fn),errors="ignore").read()[-500:])
+    print("::error::no result file")
     p.kill(); sys.exit(1)
-print("alive", p.poll() is None)
 p.kill()
-print("::notice::ui crc compare test passed")
+print("::notice::passed")
