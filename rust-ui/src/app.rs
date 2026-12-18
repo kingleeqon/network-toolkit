@@ -215,6 +215,18 @@ impl Default for HistoryItem {
     fn default() -> Self { Self { dir: String::new(), path: String::new(), started_at: String::new(), status: String::new(), stats: serde_json::Value::Null } }
 }
 
+#[derive(Default)]
+struct SavedView {
+    result_cols: Vec<String>,
+    result_rows: Vec<Vec<String>>,
+    charts: Vec<ChartData>,
+    logs: Vec<(String, String)>,
+    control: Option<ControlInfo>,
+    progress: (i64, i64, String),
+    done_summary: Option<serde_json::Value>,
+    active_tab: String,
+}
+
 struct MainApp {
     // 运行环境和工具清单
     python: String,
@@ -233,6 +245,9 @@ struct MainApp {
     dyn_rxs: Vec<Receiver<(String, Vec<(String, String)>)>>,
     // 跑着的会话和出来的结果
     session: Option<BridgeSession>,
+    running_tool: Option<String>, // 正在跑的是哪个工具，结果/转圈只属于它
+    stashed_events: Vec<BridgeEvent>, // 切到别的工具时先攒着，回来再回放
+    saved_views: HashMap<String, SavedView>, // 每个工具自己的结果视图
     result_cols: Vec<String>,
     result_rows: Vec<Vec<String>>,
     charts: Vec<ChartData>,      // 图表结构化数据（B4/U11/U12）
@@ -310,6 +325,9 @@ impl MainApp {
             dyn_context: HashMap::new(),
             dyn_rxs: Vec::new(),
             session: None,
+            running_tool: None,
+            stashed_events: Vec::new(),
+            saved_views: HashMap::new(),
             result_cols: Vec::new(),
             result_rows: Vec::new(),
             charts: Vec::new(),
@@ -366,18 +384,49 @@ impl MainApp {
     }
 
     fn select_tool(&mut self, id: &str) {
+        // 先把当前工具的结果视图存起来，切回来原样恢复；跑着的任务结果不会串到别的工具
+        if let Some(prev) = self.selected.clone() {
+            if prev != id {
+                let view = SavedView {
+                    result_cols: std::mem::take(&mut self.result_cols),
+                    result_rows: std::mem::take(&mut self.result_rows),
+                    charts: std::mem::take(&mut self.charts),
+                    logs: std::mem::take(&mut self.logs),
+                    control: self.control.take(),
+                    progress: std::mem::replace(&mut self.progress, (0, 0, String::new())),
+                    done_summary: self.done_summary.take(),
+                    active_tab: self.active_tab.clone(),
+                };
+                self.saved_views.insert(prev, view);
+            }
+        }
+        self.picker.open = false;
         self.selected = Some(id.to_string());
-        self.result_rows.clear();
-        self.charts.clear();
         self.hostscan = HostScanState::default();
         self.deep_rx = None;
-        self.logs.clear();
-        self.control = None;
-        self.progress = (0, 0, String::new());
+        if let Some(view) = self.saved_views.remove(id) {
+            self.result_cols = view.result_cols;
+            self.result_rows = view.result_rows;
+            self.charts = view.charts;
+            self.logs = view.logs;
+            self.control = view.control;
+            self.progress = view.progress;
+            self.done_summary = view.done_summary;
+            self.active_tab = view.active_tab;
+        } else {
+            self.result_rows.clear();
+            self.charts.clear();
+            self.logs.clear();
+            self.control = None;
+            self.progress = (0, 0, String::new());
+            self.done_summary = None;
+        }
         let tool_clone = self.tool().cloned(); // 关键：clone 断开借用
         if let Some(t) = tool_clone {
-            self.result_cols = t.result_columns.clone();
-            self.active_tab = t.output_tabs.first().cloned().unwrap_or_else(|| "result".into());
+            if self.result_cols.is_empty() { self.result_cols = t.result_columns.clone(); }
+            if self.result_rows.is_empty() && self.charts.is_empty() {
+                self.active_tab = t.output_tabs.first().cloned().unwrap_or_else(|| "result".into());
+            }
             if !self.forms.contains_key(id) {
                 let mut m = HashMap::new();
                 for p in &t.params {
@@ -459,6 +508,7 @@ impl MainApp {
         match BridgeSession::spawn(&self.python, &self.app_dir, &id, &params) {
             Ok(s) => {
                 self.session = Some(s);
+                self.running_tool = Some(id.clone());
                 self.result_rows.clear();
                 self.charts.clear();
                 self.hostscan = HostScanState::default();
@@ -1008,30 +1058,27 @@ impl MainApp {
 
     /// 打开我自绘的文件选择器：按参数类型决定选文件还是目录，目录从当前路径或 exe 目录起。
     fn open_picker(&mut self, key: String, spec: &ParamSpec) {
-        let kind = match spec.kind.as_str() {
-            "dir" => PickerKind::Dir,
-            "device_list" => PickerKind::DeviceList,
-            _ => PickerKind::File,
-        };
-        let cur = self.forms.get(&self.selected.clone().unwrap_or_default())
+        // 直接弹 Windows 系统自带的选择框，不再用自绘弹窗
+        let tool_id = self.selected.clone().unwrap_or_default();
+        let cur = self.forms.get(&tool_id)
             .and_then(|m| m.get(&key)).map(|v| v.as_param()).unwrap_or_default();
-        let cur = clean_path(&cur); // 参数框里可能是带引号的粘贴值
-        let start = if cur.is_empty() {
-            let d = self.app_dir.clone();
-            if std::path::Path::new(&d).is_dir() { d } else { "C:/".into() }
-        } else {
+        let cur = clean_path(&cur);
+        let start_dir = {
             let p = std::path::Path::new(&cur);
-            let base = if p.is_dir() { p.to_path_buf() }
-                       else { p.parent().map(|x| x.to_path_buf()).unwrap_or_default() };
-            base.to_string_lossy().into_owned()
+            if !cur.is_empty() && p.is_dir() { p.to_path_buf() }
+            else if !cur.is_empty() { p.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from(&self.app_dir)) }
+            else { std::path::PathBuf::from(&self.app_dir) }
         };
-        let start = if start.is_empty() { ".".into() } else { start };
-        self.picker = FilePickerState {
-            open: true, key, kind,
-            current: start.clone(), path_input: cur,
-            err: String::new(), entries: Vec::new(),
-        };
-        self.refresh_picker_entries();
+        let picked = native_pick(&start_dir, spec.kind == "dir");
+        if let Some(path) = picked {
+            let chosen = path.to_string_lossy().into_owned();
+            if let Some(form) = self.forms.get_mut(&tool_id) {
+                form.insert(key.clone(), FormValue::Text(chosen.clone()));
+            }
+            if spec.kind == "device_list" {
+                self.refresh_device_preview(tool_id, key, chosen);
+            }
+        }
     }
 
     /// 列当前目录的子项：目录在前、文件在后，按名字排。
@@ -1111,7 +1158,18 @@ impl MainApp {
     }
 
     fn drain_events(&mut self) {
-        let events = self.session.as_ref().map(|s| s.try_recv()).unwrap_or_default();
+        let mut events = self.session.as_ref().map(|s| s.try_recv()).unwrap_or_default();
+        let viewing_running = self.selected.is_some() && self.selected == self.running_tool;
+        if !viewing_running && self.running_tool.is_some() {
+            // 人在别的工具页：事件先攒着，别把结果/日志写进当前工具
+            self.stashed_events.append(&mut events);
+            return;
+        }
+        if !self.stashed_events.is_empty() {
+            let mut all = std::mem::take(&mut self.stashed_events);
+            all.append(&mut events);
+            events = all;
+        }
         let mut refresh_files: Option<String> = None;
         let mut auto_tab = false; // 任务收尾后要不要自动切到有内容的页
         for ev in events {
@@ -1218,6 +1276,7 @@ impl MainApp {
                         }
                     }
                     self.session = None; // 进程已结束，释放句柄
+                    self.running_tool = None;
                 }
             }
         }
@@ -1295,6 +1354,7 @@ impl eframe::App for MainApp {
         let python_label = self.python.clone();
         let dark = self.dark;
         let running = self.running();
+        let running_here = running && self.selected.is_some() && self.selected == self.running_tool;
         let manifest_err = self.manifest_error.clone();
         // 工具树我摆成 [(分类, id, 名字, 开发中, 是否选中)]
         let search_lc = self.search_text.trim().to_lowercase();
@@ -1672,7 +1732,7 @@ impl eframe::App for MainApp {
                     "result" => render_result_panel(ui, &cols, &view_rows, sort_col, sort_asc,
                         filter, status_filter, exp_path, exp_msg, &mut want_sort,
                         &mut want_export_kind, &mut want_history, &mut want_open_dir,
-                        ui_scale, total_rows, running),
+                        ui_scale, total_rows, running_here),
                     "log" => render_logs(ui, logs, &mut want_export_log, &mut want_clear_logs),
                     "summary" => render_summary(ui, ctrl),
                     "chart" => render_charts(ui, charts, chart_expanded, &mut want_expand_chart),
@@ -2933,6 +2993,33 @@ fn render_selfcheck_window(
 
 /// 我自绘的文件/目录选择器。不引 rfd 是为了守住 Win7 兼容和 Rust 1.77 的 MSRV。
 /// 用 std::fs 列目录：路径框可直接粘贴，列表双击进子目录/选文件，确定回填。
+
+/// Windows 系统自带文件/目录选择框（IFileOpenDialog），选目录时加 FOS_PICKFOLDERS。
+fn native_pick(start_dir: &std::path::Path, folder: bool) -> Option<std::path::PathBuf> {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, IShellItem, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let mut opts = dlg.GetOptions().ok()?;
+        opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+        if folder { opts |= FOS_PICKFOLDERS; }
+        let _ = dlg.SetOptions(opts);
+        if start_dir.is_dir() {
+            if let Ok(item) = windows::Win32::UI::Shell::SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(start_dir.to_string_lossy().as_ref()), None) {
+                let _ = dlg.SetFolder(&item);
+            }
+        }
+        dlg.Show(None).ok()?;
+        let item = dlg.GetResult().ok()?;
+        let pw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = pw.to_string().ok()?;
+        CoTaskMemFree(Some(pw.0 as *const _));
+        Some(std::path::PathBuf::from(path))
+    }
+}
+
 fn render_file_picker(ctx: &egui::Context, st: &mut FilePickerState, confirm: &mut bool) {
     if !st.open { return; }
     let title = match st.kind {
