@@ -475,6 +475,17 @@ impl MainApp {
     }
 
     fn start_run(&mut self) {
+        // 已有任务在跑就拦住：新会话会挤掉旧的并杀掉子进程，不能静默发生
+        if self.session.is_some() {
+            let name = self.running_tool.clone().unwrap_or_default();
+            self.notice = NoticeState {
+                open: true,
+                title: "已有任务在运行".into(),
+                body: format!("「{}」还在运行中，先等它跑完或切回去取消，再运行其他工具。", name),
+                kind: NoticeKind::Warn,
+            };
+            return;
+        }
         let id = match self.selected.clone() { Some(x) => x, None => return };
         let tool = match self.tool() { Some(t) => t.clone(), None => return };
         // wip 工具我不再硬拦了：这些工具 bridge 层实测都能跑出结果，
