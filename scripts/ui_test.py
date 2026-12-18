@@ -38,6 +38,7 @@ for _ in range(30):
         break
 else:
     print("::error::crc compare no result file in 60s")
+    for dp,_,fs in os.walk("output"): print("::error::output",dp,fs[:5])
     p.kill(); sys.exit(1)
 print("alive", p.poll() is None)
 p.kill()
