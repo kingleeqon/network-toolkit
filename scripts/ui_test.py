@@ -17,7 +17,7 @@ assert p.poll() is None
 print("::notice::rust ui launched")
 # 找窗口并移到左上角固定尺寸
 user32 = ctypes.windll.user32
-hwnd = user32.FindWindowW(None, "network-toolkit(Rust UI)")
+hwnd = user32.FindWindowW(None, "network-toolkit（Rust UI）")
 print("::notice::hwnd", hwnd)
 if hwnd:
     user32.MoveWindow(hwnd, 0, 0, 1024, 740, True)
