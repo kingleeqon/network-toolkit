@@ -291,7 +291,12 @@ impl MainApp {
             let dir = exe
                 .and_then(|p| p.parent().map(|x| x.to_path_buf()))
                 .unwrap_or_default();
-            dir.to_string_lossy().into_owned()
+            // 我从 exe 所在目录往上逐级找 main.py：打包时同目录、仓库里在 rust-ui/dist 时往上两级到根目录
+            let mut cur = dir.clone();
+            loop {
+                if cur.join("main.py").is_file() { break cur.to_string_lossy().into_owned(); }
+                match cur.parent() { Some(parent) => cur = parent.to_path_buf(), None => break dir.to_string_lossy().into_owned() }
+            }
         });
         let mut app = Self {
             python,
