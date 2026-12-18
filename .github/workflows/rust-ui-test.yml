@@ -37,12 +37,4 @@ jobs:
         shell: pwsh
         run: |
           python scripts/ui_test.py
-          Get-ChildItem shot-*.png
-      - name: commit screenshot
-        shell: pwsh
-        run: |
-          git config user.name github-actions
-          git config user.email actions@github.com
-          git add shot-*.png
-          git commit -m "ci: rust ui screenshot [skip ci]" || echo nothing
-          git push
+          Write-Host done
