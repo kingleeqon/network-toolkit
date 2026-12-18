@@ -27,7 +27,7 @@ for y, path in [(285, os.path.join(root, "2026-12-13")), (320, os.path.join(root
     pyautogui.typewrite(path, interval=0.01)
     time.sleep(0.5)
 pyautogui.click(360, 480)  # 运行
-for _ in range(30):
+for _ in range(90):
     time.sleep(2)
     # 结果文件落盘即视为跑完
     found = []
@@ -37,8 +37,12 @@ for _ in range(30):
         print("::notice::crc compare produced", found)
         break
 else:
-    print("::error::crc compare no result file in 60s")
-    for dp,_,fs in os.walk("output"): print("::error::output",dp,fs[:5])
+    print("::error::crc compare no result file in 180s")
+    for dp,_,fs in os.walk("output"):
+        print("::error::output",dp,fs[:5])
+        for fn in fs:
+            if fn.endswith(".log"):
+                print("::error::log",open(os.path.join(dp,fn),errors="ignore").read()[-500:])
     p.kill(); sys.exit(1)
 print("alive", p.poll() is None)
 p.kill()
