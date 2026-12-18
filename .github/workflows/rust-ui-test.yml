@@ -23,7 +23,8 @@ jobs:
         run: |
           try {
             Invoke-WebRequest https://github.com/mmozeiko/build-mesa/releases/download/26.3.2/mesa-llvmpipe-x64-26.3.2.7z -OutFile mesa.7z
-            python -m py7zr x mesa.7z mesa
+            Set-Content extract.py 'import py7zr; py7zr.SevenZipFile("mesa.7z").extractall("mesa")'
+            python extract.py
             Get-ChildItem -Recurse mesa | ForEach-Object { Write-Host $_.FullName }
             $dll = Get-ChildItem -Recurse -Filter opengl32.dll | Select-Object -First 1
             if (-not $dll) { throw 'opengl32.dll not found after extract' }
