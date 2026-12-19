@@ -352,11 +352,15 @@ impl BridgeSession {
         })?;
         let mut stdin = child.stdin.take();
         if let Some(fd) = stdin.as_mut() {
-            // 首行参数 JSON，写完不关 stdin，后续 cancel 还要用
+            // 首行参数 JSON。写完必须关 stdin：真机 A/B 探针证明 stdin 管道保持打开时
+            // Python 子进程会卡在写 Excel 前的 pandas import（关 stdin 1.8 秒跑完）。
+            // 取消改走 kill_process_tree 兜底，不再靠 stdin cancel 指令。
             fd.write_all(params_stdin_line(params).as_bytes())
                 .map_err(|e| format!("写入 bridge 参数失败: {}", e))?;
             fd.flush().map_err(|e| e.to_string())?;
         }
+        drop(stdin);
+        let stdin = None;
         let pid = child.id();
         let stdout = child.stdout.take().ok_or("bridge 子进程无 stdout")?;
         let (tx, rx): (Sender<BridgeEvent>, Receiver<BridgeEvent>) = mpsc::channel();
