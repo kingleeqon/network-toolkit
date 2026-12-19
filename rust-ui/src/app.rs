@@ -1367,6 +1367,7 @@ impl eframe::App for MainApp {
                     form.insert("today_dir".into(), FormValue::Text(t));
                 }
                 self.start_run();
+                ctx.request_repaint();
             }
         }
         self.drain_events();
