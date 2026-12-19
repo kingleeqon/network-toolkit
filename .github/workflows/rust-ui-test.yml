@@ -33,6 +33,9 @@ jobs:
             Write-Host "::error::mesa step failed: $_"
             exit 1
           }
+      - name: debug pandas and bridge direct
+        shell: pwsh
+        run: python scripts/debug_test.py
       - name: launch click and screenshot
         shell: pwsh
         run: |
