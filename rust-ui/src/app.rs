@@ -1356,15 +1356,20 @@ impl eframe::App for MainApp {
             self.fullscreen = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
-        // 自测模式（CI 真机验证用）：设了 NTK_UI_SELFTEST_YESTERDAY/TODAY 就自动选 CRC 对比、填目录、运行
+        // 自测模式（CI 真机验证用）：NTK_UI_SELFTEST_TOOL + NTK_UI_SELFTEST_PARAMS(JSON) 自动选工具、填参、运行
         if !self.selftest_done && self.manifest.is_some() {
-            if let (Ok(y), Ok(t)) = (std::env::var("NTK_UI_SELFTEST_YESTERDAY"), std::env::var("NTK_UI_SELFTEST_TODAY")) {
-                self.selftest_done = true; let _ = std::fs::write("selftest.log", "triggered
-");
-                self.select_tool("crc_compare");
-                if let Some(form) = self.forms.get_mut("crc_compare") {
-                    form.insert("yesterday_dir".into(), FormValue::Text(y));
-                    form.insert("today_dir".into(), FormValue::Text(t));
+            if let Ok(tool_id) = std::env::var("NTK_UI_SELFTEST_TOOL") {
+                self.selftest_done = true;
+                self.select_tool(&tool_id);
+                if let Ok(raw) = std::env::var("NTK_UI_SELFTEST_PARAMS") {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        if let (Some(obj), Some(form)) = (v.as_object(), self.forms.get_mut(&tool_id)) {
+                            for (k, val) in obj {
+                                let text = val.as_str().map(|x| x.to_string()).unwrap_or_else(|| val.to_string());
+                                form.insert(k.clone(), FormValue::Text(text));
+                            }
+                        }
+                    }
                 }
                 self.start_run();
                 ctx.request_repaint();
