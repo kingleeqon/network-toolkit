@@ -7,22 +7,38 @@ for day, base in [("2026-12-13",1000),("2026-12-14",1600)]:
             f.write("Huawei VRP Software\n")
             for j in range(1,9): f.write("GigabitEthernet0/0/%d current state : UP\n  CRC: %d\n"%(j,base+i*10+j))
 root=os.path.abspath("crcdata")
-def run_tool(tool, params, timeout=90):
-    shutil.rmtree("output", ignore_errors=True)
+def snapshot(tool):
+    out=os.path.join("output",tool); found=set()
+    for dp,_,fs in os.walk(out):
+        for f in fs:
+            if f=="summary.json" or f.endswith(".xlsx"): found.add(os.path.join(dp,f))
+    return found
+def run_tool(tool, params, timeout=120, clean=True):
+    if clean: shutil.rmtree(os.path.join("output",tool), ignore_errors=True)
+    before=snapshot(tool)
     env=dict(os.environ); env["NTK_UI_SELFTEST_TOOL"]=tool; env["NTK_UI_SELFTEST_PARAMS"]=json.dumps(params); env["LP_NUM_THREADS"]="1"
     p=subprocess.Popen([r"rust-ui\dist\network-toolkit-ui.exe"], env=env)
     note(tool+" launched")
-    for n in range(timeout//2):
-        time.sleep(2)
-        if p.poll() is not None: note(tool+" exe exited "+str(p.returncode)); return False
-        found=[]
-        for dp,_,fs in os.walk("output"): found+=[os.path.join(dp,f) for f in fs if f.endswith((".xlsx",".csv","summary.json"))]
-        if found: note(tool+" produced "+str(found)); p.kill(); return True
-    note(tool+" no result"); p.kill(); return False
+    try:
+        for n in range(timeout//2):
+            time.sleep(2)
+            if p.poll() is not None: note(tool+" exe exited "+str(p.returncode)); return False
+            new=sorted(snapshot(tool)-before)
+            summaries=[f for f in new if f.endswith("summary.json")]
+            if summaries:
+                try:
+                    data=json.load(open(summaries[0],encoding="utf-8"))
+                    status=str(data.get("status",""))
+                except Exception as e:
+                    note(tool+" summary unreadable "+repr(e)); return False
+                note(tool+" produced "+str(new)+" status="+status)
+                return status in ("SUCCEEDED","PARTIAL")
+    finally:
+        if p.poll() is None: p.kill()
+    note(tool+" no result"); return False
 ok1=run_tool("crc_compare",{"yesterday_dir":os.path.join(root,"2026-12-13"),"today_dir":os.path.join(root,"2026-12-14")})
 ok2=run_tool("ping_check",{"single_target":"127.0.0.1","packet_count":"4"})
-# crc_trend 需要历史结果：先跑 compare 生成，再 trend
-run_tool("crc_compare",{"yesterday_dir":os.path.join(root,"2026-12-13"),"today_dir":os.path.join(root,"2026-12-14")})
-ok3=run_tool("crc_trend",{"history_dir":os.path.abspath("output")})
+# trend 需要 compare 历史：不要删 output，history_dir 指向 output 根
+ok3=run_tool("crc_trend",{"history_dir":os.path.abspath("output")},clean=False)
 note("summary compare=%s ping=%s trend=%s"%(ok1,ok2,ok3))
-sys.exit(0 if (ok1 and ok2) else 1)
+sys.exit(0 if (ok1 and ok2 and ok3) else 1)
