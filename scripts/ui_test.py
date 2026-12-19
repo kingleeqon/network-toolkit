@@ -7,6 +7,7 @@ for day, base in [("2026-12-13", 1000), ("2026-12-14", 1600)]:
             f.write("Huawei VRP Software\n")
             for j in range(1, 9):
                 f.write("GigabitEthernet0/0/%d current state : UP\n  CRC: %d\n" % (j, base + i * 10 + j))
+import shutil; shutil.rmtree("output", ignore_errors=True)
 env = dict(os.environ)
 root = os.path.abspath("crcdata")
 env["NTK_UI_SELFTEST_YESTERDAY"] = os.path.join(root, "2026-12-13")
