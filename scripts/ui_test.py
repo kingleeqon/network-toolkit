@@ -13,7 +13,7 @@ env["NTK_UI_SELFTEST_YESTERDAY"] = os.path.join(root, "2026-12-13")
 env["NTK_UI_SELFTEST_TODAY"] = os.path.join(root, "2026-12-14")
 p = subprocess.Popen([r"rust-ui\dist\network-toolkit-ui.exe"], env=env)
 print("::notice::launched selftest")
-for _ in range(90):
+for n in range(90):
     time.sleep(2)
     if p.poll() is not None:
         print("::error::exe exited", p.returncode); sys.exit(1)
@@ -22,6 +22,15 @@ for _ in range(90):
         found += [os.path.join(dp, f) for f in fs if f.endswith(".xlsx")]
     if found:
         print("::notice::produced", found); break
+    if n == 15:
+        subprocess.run(["python","-m","pip","install","-q","py-spy"])
+        out = subprocess.run(["powershell","-c","Get-CimInstance Win32_Process -Filter 'name="python.exe"' | Select-Object ProcessId,CommandLine | Format-List"],capture_output=True,text=True)
+        print("::error::procs", out.stdout[-1500:])
+        for line in out.stdout.splitlines():
+            if "ProcessId" in line:
+                pid=line.split(":")[-1].strip()
+                d=subprocess.run(["py-spy","dump","--pid",pid],capture_output=True,text=True)
+                print("::error::pyspy",pid,(d.stdout+d.stderr)[-1500:])
 else:
     print("::error::no result")
     for dp,_,fs in os.walk("output"):
