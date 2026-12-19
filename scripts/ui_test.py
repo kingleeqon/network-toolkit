@@ -16,7 +16,7 @@ def run_tool(tool, params, timeout=90):
         time.sleep(2)
         if p.poll() is not None: note(tool+" exe exited "+str(p.returncode)); return False
         found=[]
-        for dp,_,fs in os.walk("output"): found+=[os.path.join(dp,f) for f in fs if f.endswith((".xlsx",".csv"))]
+        for dp,_,fs in os.walk("output"): found+=[os.path.join(dp,f) for f in fs if f.endswith((".xlsx",".csv","summary.json"))]
         if found: note(tool+" produced "+str(found)); p.kill(); return True
     note(tool+" no result"); p.kill(); return False
 ok1=run_tool("crc_compare",{"yesterday_dir":os.path.join(root,"2026-12-13"),"today_dir":os.path.join(root,"2026-12-14")})
