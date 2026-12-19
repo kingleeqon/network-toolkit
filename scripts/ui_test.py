@@ -23,5 +23,11 @@ for _ in range(90):
     if found:
         print("::notice::produced", found); break
 else:
-    print("::error::no result"); p.kill(); sys.exit(1)
+    print("::error::no result")
+    for dp,_,fs in os.walk("output"):
+        print("::error::output",dp,fs[:10])
+        for fn in fs:
+            if fn.endswith(".log"):
+                print("::error::logtail",open(os.path.join(dp,fn),errors="ignore").read()[-800:])
+    p.kill(); sys.exit(1)
 p.kill(); print("::notice::passed")

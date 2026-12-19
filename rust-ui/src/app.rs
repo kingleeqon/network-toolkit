@@ -1359,7 +1359,8 @@ impl eframe::App for MainApp {
         // 自测模式（CI 真机验证用）：设了 NTK_UI_SELFTEST_YESTERDAY/TODAY 就自动选 CRC 对比、填目录、运行
         if !self.selftest_done && self.manifest.is_some() {
             if let (Ok(y), Ok(t)) = (std::env::var("NTK_UI_SELFTEST_YESTERDAY"), std::env::var("NTK_UI_SELFTEST_TODAY")) {
-                self.selftest_done = true;
+                self.selftest_done = true; let _ = std::fs::write("selftest.log", "triggered
+");
                 self.select_tool("crc_compare");
                 if let Some(form) = self.forms.get_mut("crc_compare") {
                     form.insert("yesterday_dir".into(), FormValue::Text(y));
