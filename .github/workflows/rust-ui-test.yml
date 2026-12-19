@@ -39,5 +39,5 @@ jobs:
       - name: launch click and screenshot
         shell: pwsh
         run: |
-          python scripts/ui_test.py
+          python scripts/ui_test.py 2>&1 | ForEach-Object { Write-Host "::error::/root/projects/ntk-ui" }
           Write-Host done
