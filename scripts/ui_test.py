@@ -36,13 +36,13 @@ def run_tool(tool, params, timeout=120, clean=True):
                     time.sleep(3)
                     from PIL import ImageGrab
                     import base64, io
-                    img=ImageGrab.grab().convert("RGB"); img.thumbnail((760,760))
-                    buf=io.BytesIO(); img.save(buf,format="JPEG",quality=38)
+                    img=ImageGrab.grab().convert("RGB"); img.thumbnail((900,900))
+                    buf=io.BytesIO(); img.save(buf,format="JPEG",quality=45)
                     b64=base64.b64encode(buf.getvalue()).decode()
                     with open("shots.txt","a") as f:
-                        for i in range(0,len(b64),700):
-                            f.write("%s %d %s\n"%(tool,i//700,b64[i:i+700]))
-                    note(tool+" screenshot chunks "+str((len(b64)+699)//700))
+                        for i in range(0,len(b64),6000):
+                            f.write("%s %d %s\n"%(tool,i//6000,b64[i:i+6000]))
+                    note(tool+" screenshot chunks "+str((len(b64)+5999)//6000))
                 except Exception as e:
                     note(tool+" screenshot failed "+repr(e))
                 return status in ("SUCCEEDED","PARTIAL")
