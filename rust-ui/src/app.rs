@@ -293,6 +293,7 @@ struct MainApp {
     wip_notice: Option<String>,
     fullscreen: bool,            // 全屏切换
     ui_scale: f32,               // 全局字号缩放（原 Python 的 A+/A-）
+    selftest_done: bool,         // NTK_UI_SELFTEST_* 自测模式只触发一次
 }
 #[derive(Clone, Copy, PartialEq)]
 enum ExportKind { Csv, Excel }
@@ -365,6 +366,7 @@ impl MainApp {
             wip_notice: None,
             fullscreen: false,
             ui_scale: 1.0,
+            selftest_done: false,
         };
         app.load_manifest();
         app
@@ -1353,6 +1355,25 @@ impl eframe::App for MainApp {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !any_modal && self.fullscreen {
             self.fullscreen = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+        // 自测模式（CI 真机验证用）：NTK_UI_SELFTEST_TOOL + NTK_UI_SELFTEST_PARAMS(JSON) 自动选工具、填参、运行
+        if !self.selftest_done && self.manifest.is_some() {
+            if let Ok(tool_id) = std::env::var("NTK_UI_SELFTEST_TOOL") {
+                self.selftest_done = true;
+                self.select_tool(&tool_id);
+                if let Ok(raw) = std::env::var("NTK_UI_SELFTEST_PARAMS") {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        if let (Some(obj), Some(form)) = (v.as_object(), self.forms.get_mut(&tool_id)) {
+                            for (k, val) in obj {
+                                let text = val.as_str().map(|x| x.to_string()).unwrap_or_else(|| val.to_string());
+                                form.insert(k.clone(), FormValue::Text(text));
+                            }
+                        }
+                    }
+                }
+                self.start_run();
+                ctx.request_repaint();
+            }
         }
         self.drain_events();
         self.drain_deep_events();
