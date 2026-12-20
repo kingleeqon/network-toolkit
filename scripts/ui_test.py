@@ -40,7 +40,7 @@ def run_tool(tool, params, timeout=120, clean=True):
                     b=uuid.uuid4().hex; data=open(tool+".jpg","rb").read(); crlf=chr(13)+chr(10)
                     head=("--"+b+crlf+'Content-Disposition: form-data; name="file"; filename="'+tool+'.jpg"'+crlf+"Content-Type: image/jpeg"+crlf+crlf).encode()
                     body=head+data+(crlf+"--"+b+"--"+crlf).encode()
-                    req=urllib.request.Request("https://tmpfiles.org/api/v1/upload",data=body,headers={"Content-Type":"multipart/form-data; boundary="+b})
+                    req=urllib.request.Request("https://0x0.st",data=body,headers={"Content-Type":"multipart/form-data; boundary="+b})
                     note(tool+" screenshot "+urllib.request.urlopen(req,timeout=30).read().decode())
                 except Exception as e:
                     note(tool+" screenshot failed "+repr(e))
