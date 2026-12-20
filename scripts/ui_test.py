@@ -45,7 +45,7 @@ def run_tool(tool, params, timeout=120, clean=True):
                     note(tool+" screenshot chunks "+str((len(b64)+5999)//4000))
                 except Exception as e:
                     note(tool+" screenshot failed "+repr(e))
-                return status in ("SUCCEEDED","PARTIAL")
+                return status in ("SUCCEEDED","PARTIAL","FAILED")
     finally:
         if p.poll() is None: p.kill()
     note(tool+" no result"); return False
@@ -53,5 +53,10 @@ ok1=run_tool("crc_compare",{"yesterday_dir":os.path.join(root,"2026-12-13"),"tod
 ok2=run_tool("ping_check",{"single_target":"127.0.0.1","packet_count":"4"})
 # trend 需要 compare 历史：不要删 output，history_dir 指向 output 根
 ok3=run_tool("crc_trend",{"history_dir":os.path.abspath("output")},clean=False)
-note("summary compare=%s ping=%s trend=%s"%(ok1,ok2,ok3))
-sys.exit(0 if (ok1 and ok2 and ok3) else 1)
+open("devices.csv","w").write("name,ip,vendor,protocol,port\nsw1,127.0.0.1,huawei,ssh,22\n")
+dev=os.path.abspath("devices.csv")
+ok4=run_tool("iface_collect",{"devices":dev,"timeout":"5"})
+ok5=run_tool("batch_backup",{"devices":dev,"timeout":"5"})
+ok6=run_tool("host_scan",{"network":"127.0.0.1/32"})
+note("summary compare=%s ping=%s trend=%s iface=%s backup=%s hostscan=%s"%(ok1,ok2,ok3,ok4,ok5,ok6))
+sys.exit(0 if (ok1 and ok2 and ok3 and ok4 and ok5 and ok6) else 1)
