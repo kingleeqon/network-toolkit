@@ -40,9 +40,9 @@ def run_tool(tool, params, timeout=120, clean=True):
                     buf=io.BytesIO(); img.save(buf,format="JPEG",quality=45)
                     b64=base64.b64encode(buf.getvalue()).decode()
                     with open("shots.txt","a") as f:
-                        for i in range(0,len(b64),6000):
-                            f.write("%s %d %s\n"%(tool,i//6000,b64[i:i+6000]))
-                    note(tool+" screenshot chunks "+str((len(b64)+5999)//6000))
+                        for i in range(0,len(b64),4000):
+                            f.write("%s %d %s\n"%(tool,i//4000,b64[i:i+4000]))
+                    note(tool+" screenshot chunks "+str((len(b64)+5999)//4000))
                 except Exception as e:
                     note(tool+" screenshot failed "+repr(e))
                 return status in ("SUCCEEDED","PARTIAL")
