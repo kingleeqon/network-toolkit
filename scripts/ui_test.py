@@ -38,9 +38,9 @@ def run_tool(tool, params, timeout=120, clean=True):
                     img=ImageGrab.grab(); img.thumbnail((1100,1100)); img.save(tool+".jpg",quality=70)
                     import urllib.request, uuid
                     b=uuid.uuid4().hex; data=open(tool+".jpg","rb").read(); crlf=chr(13)+chr(10)
-                    head=("--"+b+crlf+'Content-Disposition: form-data; name="reqtype"'+crlf+crlf+"fileupload"+crlf+"--"+b+crlf+'Content-Disposition: form-data; name="fileToUpload"; filename="'+tool+'.jpg"'+crlf+"Content-Type: image/jpeg"+crlf+crlf).encode()
+                    head=("--"+b+crlf+'Content-Disposition: form-data; name="file"; filename="'+tool+'.jpg"'+crlf+"Content-Type: image/jpeg"+crlf+crlf).encode()
                     body=head+data+(crlf+"--"+b+"--"+crlf).encode()
-                    req=urllib.request.Request("https://catbox.moe/user/api.php",data=body,headers={"Content-Type":"multipart/form-data; boundary="+b})
+                    req=urllib.request.Request("https://tmpfiles.org/api/v1/upload",data=body,headers={"Content-Type":"multipart/form-data; boundary="+b})
                     note(tool+" screenshot "+urllib.request.urlopen(req,timeout=30).read().decode())
                 except Exception as e:
                     note(tool+" screenshot failed "+repr(e))
