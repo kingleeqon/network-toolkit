@@ -35,13 +35,14 @@ def run_tool(tool, params, timeout=120, clean=True):
                 try:
                     time.sleep(3)
                     from PIL import ImageGrab
-                    img=ImageGrab.grab(); img.thumbnail((1100,1100)); img.save(tool+".jpg",quality=70)
-                    import urllib.request, uuid
-                    b=uuid.uuid4().hex; data=open(tool+".jpg","rb").read(); crlf=chr(13)+chr(10)
-                    head=("--"+b+crlf+'Content-Disposition: form-data; name="file"; filename="'+tool+'.jpg"'+crlf+"Content-Type: image/jpeg"+crlf+crlf).encode()
-                    body=head+data+(crlf+"--"+b+"--"+crlf).encode()
-                    req=urllib.request.Request("https://0x0.st",data=body,headers={"Content-Type":"multipart/form-data; boundary="+b})
-                    note(tool+" screenshot "+urllib.request.urlopen(req,timeout=30).read().decode())
+                    import base64, io
+                    img=ImageGrab.grab().convert("RGB"); img.thumbnail((760,760))
+                    buf=io.BytesIO(); img.save(buf,format="JPEG",quality=38)
+                    b64=base64.b64encode(buf.getvalue()).decode()
+                    with open("shots.txt","a") as f:
+                        for i in range(0,len(b64),700):
+                            f.write("%s %d %s\n"%(tool,i//700,b64[i:i+700]))
+                    note(tool+" screenshot chunks "+str((len(b64)+699)//700))
                 except Exception as e:
                     note(tool+" screenshot failed "+repr(e))
                 return status in ("SUCCEEDED","PARTIAL")

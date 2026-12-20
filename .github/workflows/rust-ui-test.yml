@@ -41,3 +41,83 @@ jobs:
         run: |
           python scripts/ui_test.py
           Write-Host done
+      - name: shot chunks 0
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[0:10]]"
+      - name: shot chunks 1
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[10:20]]"
+      - name: shot chunks 2
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[20:30]]"
+      - name: shot chunks 3
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[30:40]]"
+      - name: shot chunks 4
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[40:50]]"
+      - name: shot chunks 5
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[50:60]]"
+      - name: shot chunks 6
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[60:70]]"
+      - name: shot chunks 7
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[70:80]]"
+      - name: shot chunks 8
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[80:90]]"
+      - name: shot chunks 9
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[90:100]]"
+      - name: shot chunks 10
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[100:110]]"
+      - name: shot chunks 11
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[110:120]]"
+      - name: shot chunks 12
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[120:130]]"
+      - name: shot chunks 13
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[130:140]]"
+      - name: shot chunks 14
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[140:150]]"
+      - name: shot chunks 15
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[150:160]]"
+      - name: shot chunks 16
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[160:170]]"
+      - name: shot chunks 17
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[170:180]]"
+      - name: shot chunks 18
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[180:190]]"
+      - name: shot chunks 19
+        if: always()
+        shell: pwsh
+        run: python -c "lines=open(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)).readlines() if __import__(chr(111)+chr(115)).path.exists(chr(115)+chr(104)+chr(111)+chr(116)+chr(115)+chr(46)+chr(116)+chr(120)+chr(116)) else []; [print(chr(58)*2+chr(101)+chr(114)+chr(114)+chr(111)+chr(114)+chr(58)*2+l.strip()) for l in lines[190:200]]"
