@@ -214,12 +214,12 @@ pub fn icon_button_ex(ui: &mut egui::Ui, icon: Icon, text: &str, primary: bool) 
     let v = ui.style().interact(&resp);
     let (bg, fg, stroke) = if primary {
         let accent = if ui.visuals().dark_mode {
-            egui::Color32::from_rgb(240, 164, 92)
+            egui::Color32::from_rgb(70, 110, 160)
         } else {
-            egui::Color32::from_rgb(186, 112, 38)
+            egui::Color32::from_rgb(47, 95, 150)
         };
         (accent, if ui.visuals().dark_mode {
-            egui::Color32::from_rgb(32, 24, 12)
+            egui::Color32::from_rgb(255, 255, 255)
         } else {
             egui::Color32::WHITE
         }, egui::Stroke::NONE)

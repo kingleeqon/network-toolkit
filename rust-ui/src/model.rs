@@ -711,3 +711,28 @@ mod tests {
         assert_eq!(clean_param("text", "a  b"), "a  b");
     }
 }
+
+/// 非负量图表坐标范围 (min, max)：下限钉 0。include_y(0) 只保证 0 在范围内，
+/// egui_plot 自动定界仍拖出 -100 负刻度（Ping 延迟图实测），须显式 set_plot_bounds。
+pub fn nonneg_bounds(max_x: f64, max_y: f64) -> ([f64; 2], [f64; 2]) {
+    let mx = if max_x > 0.0 { max_x * 1.02 } else { 1.0 };
+    let my = if max_y > 0.0 { max_y * 1.1 } else { 1.0 };
+    ([0.0, 0.0], [mx, my])
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::nonneg_bounds;
+    #[test]
+    fn ping_latency_axis_never_negative() {
+        let (mn, mx) = nonneg_bounds(3.0, 110.0);
+        assert_eq!(mn, [0.0, 0.0]);
+        assert!(mx[1] >= 110.0);
+    }
+    #[test]
+    fn empty_bounds_sane() {
+        let (mn, mx) = nonneg_bounds(0.0, 0.0);
+        assert_eq!(mn, [0.0, 0.0]);
+        assert!(mx[0] > 0.0 && mx[1] > 0.0);
+    }
+}

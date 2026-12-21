@@ -565,6 +565,7 @@ impl MainApp {
                 self.done_summary = None;
                 self.notice.open = false;
                 self.progress = (0, 0, String::new());
+                self.form_collapsed = true; // 运行后自动收起参数，结果区占满
                 self.push_log("INFO", format!("任务开始：{}", tool.name));
             }
             Err(e) => {
@@ -2293,6 +2294,8 @@ fn render_charts(ui: &mut egui::Ui, charts: &[ChartData], expanded: Option<usize
     }
 }
 
+
+
 /// 折线图（ping 的延迟走势、crc 的多接口对比）我用 egui_plot 画，悬浮取值和框选放大它原生就支持。
 fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
     if c.series.is_empty() {
@@ -2324,8 +2327,12 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
         plot = plot.include_y(0.0).include_x(0.0)
             .set_margin_fraction(egui::vec2(0.0, 0.0));
     }
+    let (mut max_x, mut max_y) = (0.0_f64, 0.0_f64);
+    for s in &c.series { for p in &s.points { if p.len() >= 2 { max_x = max_x.max(p[0]); max_y = max_y.max(p[1]); } } }
+    for (i, v) in c.secondary.iter().enumerate() { max_x = max_x.max(i as f64); max_y = max_y.max(*v); }
     plot
         .show(ui, |plot_ui| {
+            if all_nonneg { let (mn, mx) = network_toolkit_ui::model::nonneg_bounds(max_x, max_y); plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max(mn, mx)); }
             for (idx, s) in c.series.iter().enumerate() {
                 let pts: Vec<[f64; 2]> = s.points.iter()
                     .filter(|p| p.len() >= 2)
@@ -2506,6 +2513,9 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
             .include_x(0.0)
             .set_margin_fraction(egui::vec2(0.0, 0.0))
             .show(ui, |plot_ui| {
+                let my = pts.iter().map(|p| p[1]).fold(0.0_f64, f64::max);
+                let mx = pts.iter().map(|p| p[0]).fold(0.0_f64, f64::max);
+                let (mn, mx2) = network_toolkit_ui::model::nonneg_bounds(mx, my); plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max(mn, mx2));
                 plot_ui.line(
                     egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
                         .name(if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label })
@@ -3194,3 +3204,4 @@ fn render_file_picker(ctx: &egui::Context, st: &mut FilePickerState, confirm: &m
         }
     }
 }
+

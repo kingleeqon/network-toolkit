@@ -20,28 +20,28 @@ pub const INFO: egui::Color32 = egui::Color32::from_rgb(126, 168, 216);
 pub const CHART_PRIMARY: egui::Color32 = egui::Color32::from_rgb(59, 130, 246);
 pub const CHART_TOP: [egui::Color32; 3] = [
     egui::Color32::from_rgb(220, 38, 38),
-    egui::Color32::from_rgb(249, 115, 22),
+    egui::Color32::from_rgb(180, 110, 60),
     egui::Color32::from_rgb(245, 158, 11),
 ];
 pub const CHART_ALERT: egui::Color32 = egui::Color32::from_rgb(220, 38, 38);
-pub const CHART_RESET: egui::Color32 = egui::Color32::from_rgb(249, 115, 22);
-pub const CHART_CUM: egui::Color32 = egui::Color32::from_rgb(249, 115, 22);
+pub const CHART_RESET: egui::Color32 = egui::Color32::from_rgb(180, 110, 60);
+pub const CHART_CUM: egui::Color32 = egui::Color32::from_rgb(180, 110, 60);
 pub const CHART_ZERO: egui::Color32 = egui::Color32::from_rgb(203, 213, 225);
 pub const CHART_SERIES: [egui::Color32; 10] = [
-    egui::Color32::from_rgb(37, 99, 235),
-    egui::Color32::from_rgb(249, 115, 22),
+    egui::Color32::from_rgb(70, 110, 160),
+    egui::Color32::from_rgb(180, 110, 60),
     egui::Color32::from_rgb(22, 163, 74),
-    egui::Color32::from_rgb(147, 51, 234),
+    egui::Color32::from_rgb(120, 100, 150),
     egui::Color32::from_rgb(220, 38, 38),
     egui::Color32::from_rgb(8, 145, 178),
-    egui::Color32::from_rgb(219, 39, 119),
+    egui::Color32::from_rgb(165, 90, 115),
     egui::Color32::from_rgb(217, 119, 6),
-    egui::Color32::from_rgb(79, 70, 229),
+    egui::Color32::from_rgb(95, 100, 160),
     egui::Color32::from_rgb(101, 163, 13),
 ];
 
-const ACCENT_DARK: egui::Color32 = egui::Color32::from_rgb(240, 164, 92);   // 深色主题琥珀
-const ACCENT_LIGHT: egui::Color32 = egui::Color32::from_rgb(186, 112, 38);  // 浅色主题加深保证对比
+const ACCENT_DARK: egui::Color32 = egui::Color32::from_rgb(96, 140, 190);   // 深色主题琥珀
+const ACCENT_LIGHT: egui::Color32 = egui::Color32::from_rgb(47, 95, 150);  // 浅色主题加深保证对比
 
 /// 当前主题用哪个强调色，我从这儿取。
 pub fn accent(dark: bool) -> egui::Color32 {
@@ -111,19 +111,19 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     let w = &mut v.widgets;
     w.noninteractive.fg_stroke = egui::Stroke::new(1.0, txt2);
     w.noninteractive.bg_stroke = stroke;
-    w.noninteractive.rounding = egui::Rounding::same(4.0);
+    w.noninteractive.rounding = egui::Rounding::same(2.0);
 
     w.inactive.bg_fill = inactive_bg;
     w.inactive.weak_bg_fill = inactive_bg;
     w.inactive.bg_stroke = stroke;
     w.inactive.fg_stroke = egui::Stroke::new(1.0, txt);
-    w.inactive.rounding = egui::Rounding::same(4.0);
+    w.inactive.rounding = egui::Rounding::same(2.0);
 
     w.hovered.bg_fill = hover_bg;
     w.hovered.weak_bg_fill = hover_bg;
     w.hovered.bg_stroke = egui::Stroke::new(1.0, rgba(accent, 0x99));
     w.hovered.fg_stroke = egui::Stroke::new(1.5, txt);
-    w.hovered.rounding = egui::Rounding::same(4.0);
+    w.hovered.rounding = egui::Rounding::same(2.0);
     w.hovered.expansion = 1.0;
 
     // 按下中的 active 态我用中性按压底，字走主题正文色。
@@ -136,17 +136,17 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     // 所以这个色必须跟着正文走（深色主题给暖白、浅色给深灰）。
     // 我一开始设岔了，浅色主题下 strong 文字直接跟背景一个色，整个人隐形。
     w.active.fg_stroke = egui::Stroke::new(1.5, txt);
-    w.active.rounding = egui::Rounding::same(4.0);
+    w.active.rounding = egui::Rounding::same(2.0);
     w.active.expansion = 1.0;
 
-    v.window_rounding = egui::Rounding::same(8.0);
+    v.window_rounding = egui::Rounding::same(3.0);
     v.slider_trailing_fill = true;
 
     // 间距我按 8/6 的节奏来，按钮内距 12/5，控件基准高 24。
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(12.0, 5.0);
-    style.spacing.interact_size = egui::vec2(40.0, 24.0);
+    style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+    style.spacing.button_padding = egui::vec2(8.0, 3.0);
+    style.spacing.interact_size = egui::vec2(36.0, 22.0);
     style.spacing.indent = 18.0;
     // 字号我分了几档：标题 16、正文 13、按钮 13、小字 11.5
     style.text_styles.insert(egui::TextStyle::Heading, egui::FontId::new(16.0, egui::FontFamily::Proportional));
@@ -158,3 +158,4 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     ctx.set_style(style);
     ctx.set_visuals(v);
 }
+
