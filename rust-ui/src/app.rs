@@ -225,6 +225,15 @@ struct SavedView {
     progress: (i64, i64, String),
     done_summary: Option<serde_json::Value>,
     active_tab: String,
+    hostscan: HostScanState,
+    deep_rx: Option<Receiver<BridgeEvent>>,
+    sort_col: Option<usize>,
+    sort_asc: bool,
+    filter_text: String,
+    status_filter: StatusFilter,
+    export_path: String,
+    export_msg: String,
+    export_kind: ExportKind,
 }
 
 struct MainApp {
@@ -270,7 +279,7 @@ struct MainApp {
     notice: NoticeState,
     // 文件/目录/设备清单选择器
     picker: FilePickerState,
-    // 设备清单"已加载 N 台"预览：key -> (数量, 提示行)
+    // 设备清单"已加载 N 台"预览："工具id/参数key" -> (数量, 提示行)
     device_preview: HashMap<String, (i64, Vec<String>)>,
     pending_preview_rxs: Vec<Receiver<(String, Option<serde_json::Value>)>>,
     pending_files_rx: Option<Receiver<Option<serde_json::Value>>>, // 后台扫历史结果列表
@@ -295,8 +304,8 @@ struct MainApp {
     ui_scale: f32,               // 全局字号缩放（原 Python 的 A+/A-）
     selftest_done: bool,         // NTK_UI_SELFTEST_* 自测模式只触发一次
 }
-#[derive(Clone, Copy, PartialEq)]
-enum ExportKind { Csv, Excel }
+#[derive(Clone, Copy, PartialEq, Default)]
+enum ExportKind { #[default] Csv, Excel }
 
 impl MainApp {
     fn new() -> Self {
@@ -398,14 +407,21 @@ impl MainApp {
                     progress: std::mem::replace(&mut self.progress, (0, 0, String::new())),
                     done_summary: self.done_summary.take(),
                     active_tab: self.active_tab.clone(),
+                    hostscan: std::mem::take(&mut self.hostscan),
+                    deep_rx: self.deep_rx.take(),
+                    sort_col: self.sort_col.take(),
+                    sort_asc: self.sort_asc,
+                    filter_text: std::mem::take(&mut self.filter_text),
+                    status_filter: self.status_filter,
+                    export_path: std::mem::take(&mut self.export_path),
+                    export_msg: std::mem::take(&mut self.export_msg),
+                    export_kind: self.export_kind,
                 };
                 self.saved_views.insert(prev, view);
             }
         }
         self.picker.open = false;
         self.selected = Some(id.to_string());
-        self.hostscan = HostScanState::default();
-        self.deep_rx = None;
         if let Some(view) = self.saved_views.remove(id) {
             self.result_cols = view.result_cols;
             self.result_rows = view.result_rows;
@@ -415,6 +431,15 @@ impl MainApp {
             self.progress = view.progress;
             self.done_summary = view.done_summary;
             self.active_tab = view.active_tab;
+            self.hostscan = view.hostscan;
+            self.deep_rx = view.deep_rx;
+            self.sort_col = view.sort_col;
+            self.sort_asc = view.sort_asc;
+            self.filter_text = view.filter_text;
+            self.status_filter = view.status_filter;
+            self.export_path = view.export_path;
+            self.export_msg = view.export_msg;
+            self.export_kind = view.export_kind;
         } else {
             self.result_rows.clear();
             self.charts.clear();
@@ -422,6 +447,15 @@ impl MainApp {
             self.control = None;
             self.progress = (0, 0, String::new());
             self.done_summary = None;
+            self.hostscan = HostScanState::default();
+            self.deep_rx = None;
+            self.sort_col = None;
+            self.sort_asc = true;
+            self.filter_text.clear();
+            self.status_filter = StatusFilter::All;
+            self.export_path.clear();
+            self.export_msg.clear();
+            self.export_kind = ExportKind::Csv;
         }
         let tool_clone = self.tool().cloned(); // 关键：clone 断开借用
         if let Some(t) = tool_clone {
@@ -543,10 +577,26 @@ impl MainApp {
     }
 
     fn cancel_run(&mut self) {
+        let tool_id = self.running_tool.clone();
+        let name = tool_id.as_ref().and_then(|id| self.manifest.as_ref()
+            .and_then(|m| m.tools.iter().find(|t| &t.id == id)).map(|t| t.name.clone()))
+            .unwrap_or_else(|| "当前任务".into());
         if let Some(s) = self.session.as_mut() {
-            match s.cancel() {
-                Ok(_) => self.push_log("WARN", "已下发取消指令".into()),
-                Err(e) => self.push_log("ERROR", format!("取消失败：{}", e)),
+            let (level, msg) = match s.cancel() {
+                Ok(_) => ("WARN", format!("已下发取消指令（{}）", name)),
+                Err(e) => ("ERROR", format!("取消失败（{}）：{}", name, e)),
+            };
+            // 日志写回运行工具自己的页，别串到当前看的工具
+            if self.selected == tool_id {
+                self.push_log(level, msg);
+            } else if let Some(id) = tool_id {
+                if let Some(view) = self.saved_views.get_mut(&id) {
+                    view.logs.push((level.to_string(), msg));
+                } else {
+                    self.push_log(level, msg);
+                }
+            } else {
+                self.push_log(level, msg);
             }
         }
     }
@@ -1164,7 +1214,7 @@ impl MainApp {
                 ("no_credential".to_string(), no_cred.to_string()),
             ];
             let got = call_action(&py, &dir, "device_list_preview", &params).ok();
-            let _ = tx.send((key, got));
+            let _ = tx.send((format!("{}/{}", tool_id, key), got));
         });
         // 借用不了 self，我用一个待处理队列，下一帧统一收编（下面字段补）
         self.pending_preview_rxs.push(rx);
@@ -1519,14 +1569,17 @@ impl eframe::App for MainApp {
                 // 状态胶囊我靠右放，一个色点配一句文案
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (pill_bg, dot, label) = if running {
+                        let name = self.running_tool.as_ref().and_then(|id| self.manifest.as_ref()
+                            .and_then(|m| m.tools.iter().find(|t| &t.id == id)).map(|t| t.name.clone()))
+                            .unwrap_or_default();
                         (egui::Color32::from_rgba_unmultiplied(232, 184, 77, 40),
-                         crate::theme::WARN, "运行中")
+                         crate::theme::WARN, format!("运行中：{}", name))
                     } else {
                         (egui::Color32::from_rgba_unmultiplied(95, 191, 139, 32),
-                         crate::theme::OK, "空闲")
+                         crate::theme::OK, "空闲".to_string())
                     };
                     let galley = ui.painter().layout_no_wrap(
-                        label.to_owned(), egui::FontId::proportional(12.0),
+                        label.clone(), egui::FontId::proportional(12.0),
                         ui.visuals().text_color());
                     let pad_x = 10.0;
                     let h = 22.0;
@@ -1616,7 +1669,7 @@ impl eframe::App for MainApp {
                 for (key, spec, val, enabled) in form_local.iter_mut() {
                     ui.add_enabled(*enabled, egui::Label::new(&spec.label));
                     let d = dyn_local.get(&format!("{}/{}", tid, key));
-                    let pv = preview_local.get(key);
+                    let pv = preview_local.get(&format!("{}/{}", tid, key));
                     let intent = ui.add_enabled_ui(*enabled, |ui| {
                         render_param(ui, spec, val, d, pv)
                     }).inner;
