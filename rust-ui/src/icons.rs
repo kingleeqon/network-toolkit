@@ -33,7 +33,7 @@ pub fn draw(p: &egui::Painter, icon: Icon, rect: egui::Rect, color: egui::Color3
         Icon::Stop => {
             p.rect_stroke(
                 egui::Rect::from_two_pos(s(&rect, 7.0, 7.0), s(&rect, 17.0, 17.0)),
-                2.0,
+                0.0,
                 st,
             );
         }
@@ -185,12 +185,12 @@ pub fn draw(p: &egui::Painter, icon: Icon, rect: egui::Rect, color: egui::Color3
             p.line_segment([s(&rect, 7.0, 12.0), s(&rect, 17.0, 12.0)], st2);
         }
         Icon::Terminal => {
-            p.rect_stroke(egui::Rect::from_two_pos(s(&rect, 3.0, 5.0), s(&rect, 21.0, 19.0)), 2.0, st);
+            p.rect_stroke(egui::Rect::from_two_pos(s(&rect, 3.0, 5.0), s(&rect, 21.0, 19.0)), 1.0, st);
             p.add(egui::Shape::line(vec![s(&rect, 6.5, 9.0), s(&rect, 9.5, 12.0), s(&rect, 6.5, 15.0)], st));
             p.line_segment([s(&rect, 12.5, 15.0), s(&rect, 16.0, 15.0)], st);
         }
         Icon::Table => {
-            p.rect_stroke(egui::Rect::from_two_pos(s(&rect, 3.0, 5.0), s(&rect, 21.0, 19.0)), 2.0, st);
+            p.rect_stroke(egui::Rect::from_two_pos(s(&rect, 3.0, 5.0), s(&rect, 21.0, 19.0)), 1.0, st);
             p.line_segment([s(&rect, 3.0, 10.5), s(&rect, 21.0, 10.5)], st);
             p.line_segment([s(&rect, 10.0, 5.0), s(&rect, 10.0, 19.0)], st);
         }
@@ -202,7 +202,7 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, text: &str) -> bool {
     icon_button_ex(ui, icon, text, false)
 }
 
-/// primary 传 true 我就给琥珀实底，留给「运行」这种主操作按钮用。
+/// primary 传 true 我就给强调色边框加中性底，留给「运行」这种主操作按钮用，不铺实底。
 pub fn icon_button_ex(ui: &mut egui::Ui, icon: Icon, text: &str, primary: bool) -> bool {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER);
@@ -213,16 +213,9 @@ pub fn icon_button_ex(ui: &mut egui::Ui, icon: Icon, text: &str, primary: bool) 
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
     let v = ui.style().interact(&resp);
     let (bg, fg, stroke) = if primary {
-        let accent = if ui.visuals().dark_mode {
-            egui::Color32::from_rgb(70, 110, 160)
-        } else {
-            egui::Color32::from_rgb(47, 95, 150)
-        };
-        (accent, if ui.visuals().dark_mode {
-            egui::Color32::from_rgb(255, 255, 255)
-        } else {
-            egui::Color32::WHITE
-        }, egui::Stroke::NONE)
+        // 主按钮只描强调色边框，底和字跟普通按钮一致，扁平克制
+        (v.weak_bg_fill, v.fg_stroke.color,
+         egui::Stroke::new(1.0, crate::theme::accent(ui.visuals().dark_mode)))
     } else {
         (v.weak_bg_fill, v.fg_stroke.color, v.bg_stroke)
     };
