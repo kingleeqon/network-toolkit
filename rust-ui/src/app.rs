@@ -565,6 +565,7 @@ impl MainApp {
                 self.done_summary = None;
                 self.notice.open = false;
                 self.progress = (0, 0, String::new());
+                self.form_collapsed = true; // 运行后自动收起参数，结果区占满
                 self.push_log("INFO", format!("任务开始：{}", tool.name));
             }
             Err(e) => {
@@ -1426,6 +1427,7 @@ impl eframe::App for MainApp {
             }
         }
         self.drain_events();
+        if self.selftest_done { if let Ok(tab) = std::env::var("NTK_UI_SELFTEST_TAB") { self.active_tab = tab; } }
         self.drain_deep_events();
         self.drain_dyn_options();
         self.drain_preview();
@@ -1532,18 +1534,19 @@ impl eframe::App for MainApp {
         let files_local = self.result_files.clone();
         let has_files_param = self.tool().map(|t| !t.result_files_param.is_empty()).unwrap_or(false);
 
-        // ===== 顶栏：品牌、工具按钮、状态胶囊 =====
+        // ===== 顶栏：品牌文字、工具按钮、状态文字 =====
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                // 品牌区我摆了块琥珀色、名字，还有个版本角标
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
-                let accent = crate::theme::accent(dark);
-                ui.painter().rect(rect, egui::Rounding::same(6.0), accent, egui::Stroke::NONE);
-                crate::icons::draw(ui.painter(), crate::icons::Icon::Shield, rect.shrink(5.0),
-                    if dark { egui::Color32::from_rgb(32, 24, 12) } else { egui::Color32::WHITE });
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new("network-toolkit").size(15.0).strong());
+                // 品牌区纯文字加一个小方块图标，不摆圆角色块
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                let a = crate::theme::accent(dark);
+                ui.painter().rect(rect, egui::Rounding::same(2.0),
+                    egui::Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 0x33),
+                    egui::Stroke::new(1.0, a));
+                crate::icons::draw(ui.painter(), crate::icons::Icon::Shield, rect.shrink(3.0), a);
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("network-toolkit").size(14.0).strong());
                 ui.label(egui::RichText::new("Rust UI · Python 引擎").small().weak());
                 ui.add_space(10.0);
                 ui.separator();
@@ -1566,30 +1569,25 @@ impl eframe::App for MainApp {
                 ui.separator();
                 ui.label(egui::RichText::new(format!("Python: {}", python_label)).small().weak());
 
-                // 状态胶囊我靠右放，一个色点配一句文案
+                // 状态靠右放：纯文字加一个小圆点，不套胶囊底
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (pill_bg, dot, label) = if running {
+                    let (dot, label) = if running {
                         let name = self.running_tool.as_ref().and_then(|id| self.manifest.as_ref()
                             .and_then(|m| m.tools.iter().find(|t| &t.id == id)).map(|t| t.name.clone()))
                             .unwrap_or_default();
-                        (egui::Color32::from_rgba_unmultiplied(232, 184, 77, 40),
-                         crate::theme::WARN, format!("运行中：{}", name))
+                        (crate::theme::WARN, format!("运行中：{}", name))
                     } else {
-                        (egui::Color32::from_rgba_unmultiplied(95, 191, 139, 32),
-                         crate::theme::OK, "空闲".to_string())
+                        (crate::theme::OK, "空闲".to_string())
                     };
                     let galley = ui.painter().layout_no_wrap(
                         label.clone(), egui::FontId::proportional(12.0),
-                        ui.visuals().text_color());
-                    let pad_x = 10.0;
-                    let h = 22.0;
-                    let w = galley.size().x + pad_x * 2.0 + 16.0;
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
-                    ui.painter().rect(rect, egui::Rounding::same(h / 2.0), pill_bg, egui::Stroke::NONE);
-                    ui.painter().circle_filled(egui::pos2(rect.left() + pad_x, rect.center().y), 4.0, dot);
+                        ui.visuals().weak_text_color());
+                    let w = galley.size().x + 14.0;
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::hover());
+                    ui.painter().circle_filled(egui::pos2(rect.left() + 4.0, rect.center().y), 3.0, dot);
                     ui.painter().galley(
-                        egui::pos2(rect.left() + pad_x + 12.0, rect.center().y - galley.size().y / 2.0),
-                        galley, ui.visuals().text_color());
+                        egui::pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0),
+                        galley, ui.visuals().weak_text_color());
                 });
             });
             ui.add_space(6.0);
@@ -1614,7 +1612,11 @@ impl eframe::App for MainApp {
                             seen_cats.push(cat.clone());
                             ui.add_space(8.0);
                             // 分类标题我用小字、弱化、靠左，别跟底下的工具项抢眼
-                            ui.label(egui::RichText::new(cat).size(11.5).strong().color(crate::theme::txt2(dark)));
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(3.0, 11.0), egui::Sense::hover());
+                                ui.painter().rect_filled(r, egui::Rounding::same(1.0), crate::theme::accent(dark));
+                                ui.label(egui::RichText::new(cat).size(11.0).strong().color(crate::theme::txt2(dark)));
+                            });
                             ui.add_space(2.0);
                             render_tree_items(ui, &tree, cat, &mut want_select);
                         }
@@ -1636,7 +1638,7 @@ impl eframe::App for MainApp {
                         let weak = ui.visuals().weak_text_color();
                         crate::icons::draw(ui.painter(), crate::icons::Icon::Terminal, rect, weak);
                         ui.add_space(10.0);
-                        ui.label(egui::RichText::new("从左侧选择一个工具开始").size(15.0));
+                        ui.label(egui::RichText::new("从左侧选择一个工具开始").size(14.0));
                         ui.add_space(2.0);
                         ui.label(egui::RichText::new("运行后结果、日志、图表将显示在这里").small().weak());
                     });
@@ -1645,7 +1647,13 @@ impl eframe::App for MainApp {
             };
             // 标题区我放名字、版本角标和描述
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(&t.name).size(18.0).strong());
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+                let a = crate::theme::accent(dark);
+                ui.painter().rect(rect, egui::Rounding::same(2.0),
+                    egui::Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 0x2a),
+                    egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 0x66)));
+                crate::icons::draw(ui.painter(), crate::icons::tool_icon(&t.id), rect.shrink(4.0), a);
+                ui.label(egui::RichText::new(&t.name).size(15.0).strong());
                 if !t.version.is_empty() {
                     ui.label(egui::RichText::new(format!("v{}", t.version)).small().weak());
                 }
@@ -1665,6 +1673,10 @@ impl eframe::App for MainApp {
             // 参数表单直接照着清单里的 schema 画
             let tid = form_tool_id.clone().unwrap_or_default();
             if !form_collapsed {
+            egui::Frame::group(ui.style()).fill(ui.visuals().faint_bg_color)
+                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                .rounding(egui::Rounding::same(3.0)).inner_margin(egui::Margin::same(10.0))
+                .show(ui, |ui| {
             egui::Grid::new("form").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 for (key, spec, val, enabled) in form_local.iter_mut() {
                     ui.add_enabled(*enabled, egui::Label::new(&spec.label));
@@ -1681,6 +1693,7 @@ impl eframe::App for MainApp {
 
             // 参数区底下的历史结果小面板（原版摆在参数右边，窄屏才收起来；
             // 这里直接放下面，双击某条就把结果读进结果表）
+            });
             if has_files_param {
                 ui.add_space(6.0);
                 egui::CollapsingHeader::new(format!("历史结果（结果输出目录）· {} 个", files_local.len()))
@@ -1719,6 +1732,7 @@ impl eframe::App for MainApp {
             let (cur, total, item) = self_progress(&self.progress);
             if total > 0 {
                 ui.add(egui::ProgressBar::new(cur as f32 / total as f32)
+                    .desired_height(14.0)
                     .text(format!("{}/{} {}", cur, total, item)));
             }
             ui.separator();
@@ -1730,26 +1744,23 @@ impl eframe::App for MainApp {
                 for tab in &tabs {
                     let active = self.active_tab == *tab;
                     let label = tab_label(tab);
-                    let font = egui::FontId::proportional(if active { 13.5 } else { 13.0 });
+                    let font = egui::FontId::proportional(12.5);
                     let color = if active { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
                     let galley = ui.painter().layout_no_wrap(label, font, color);
-                    let tw = galley.size().x + 20.0;
-                    let th = 30.0;
+                    let tw = galley.size().x + 16.0;
+                    let th = 26.0;
                     let (rect, resp) = ui.allocate_exact_size(egui::vec2(tw, th), egui::Sense::click());
-                    if resp.hovered() && !active {
-                        ui.painter().rect_filled(
-                            egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height() - 2.0)),
-                            egui::Rounding::same(4.0), ui.visuals().faint_bg_color);
-                    }
+                    // 悬停不铺底，只把字提亮；选中靠底部 2px 线
+                    let color = if resp.hovered() && !active { ui.visuals().text_color() } else { color };
                     ui.painter().galley(
                         egui::pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0 - 1.0),
                         galley, color);
                     if active {
-                        // 选中的标签我在底下压一条琥珀色
+                        // 选中的标签底下压一条 2px 强调线，方角
                         let bar = egui::Rect::from_min_size(
-                            egui::pos2(rect.left() + 4.0, rect.bottom() - 2.5),
-                            egui::vec2(rect.width() - 8.0, 2.5));
-                        ui.painter().rect_filled(bar, egui::Rounding::same(1.25), accent);
+                            egui::pos2(rect.left(), rect.bottom() - 2.0),
+                            egui::vec2(rect.width(), 2.0));
+                        ui.painter().rect_filled(bar, egui::Rounding::same(0.0), accent);
                     }
                     if resp.clicked() {
                         want_tab = Some(tab.clone());
@@ -1868,7 +1879,7 @@ impl eframe::App for MainApp {
                     };
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(icon).size(20.0).strong().color(color));
-                        ui.label(egui::RichText::new(&title).size(15.0).strong());
+                        ui.label(egui::RichText::new(&title).size(14.0).strong());
                     });
                     ui.separator();
                     egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
@@ -1995,7 +2006,7 @@ fn enabled_when_local(p: &ParamSpec, _keys: &[String], form: &HashMap<String, Fo
 }
 
 /// 我把工具树某个分类下的条目画出来；点一下我只记 id，真选中放外层做。
-/// 选中的我在左边画条 3px 的琥珀竖线，再铺层底色当视觉锚点；开发中的右边挂个小徽标。
+/// 选中的铺浅灰底、左边一条 2px 强调竖线（不整条上色）；开发中的右边弱化小字。
 fn render_tree_items(
     ui: &mut egui::Ui,
     tree: &[(String, String, String, bool, bool)],
@@ -2005,25 +2016,30 @@ fn render_tree_items(
     let dark = ui.visuals().dark_mode;
     for (c, id, name, wip, selected) in tree {
         if c != cat { continue; }
-        let h = 26.0;
+        let h = 24.0;
         let width = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::click());
-        if resp.hovered() {
-            ui.painter().rect(rect,
-                egui::Rounding::same(4.0), ui.visuals().faint_bg_color, egui::Stroke::NONE);
-        }
         if *selected {
-            // 选中的：左边强调条加半透明底
-            let bar = egui::Rect::from_min_size(
-                egui::pos2(rect.left(), rect.top() + 3.0),
-                egui::vec2(3.0, rect.height() - 6.0));
-            ui.painter().rect_filled(bar, egui::Rounding::same(1.5), crate::theme::accent(dark));
-            ui.painter().rect_filled(rect,
-                egui::Rounding::same(4.0),
-                egui::Color32::from_rgba_unmultiplied(
-                    crate::theme::accent(dark).r(), crate::theme::accent(dark).g(),
-                    crate::theme::accent(dark).b(), 26));
+            // 选中的：浅灰底（比悬停深一档）+ 左侧 2px 强调条，方角
+            let a = crate::theme::accent(dark);
+            let sel_bg = egui::Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), if dark { 0x2e } else { 0x24 });
+            ui.painter().rect_filled(rect, egui::Rounding::same(0.0), sel_bg);
+            let bar = egui::Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height()));
+            ui.painter().rect_filled(bar, egui::Rounding::same(0.0), crate::theme::accent(dark));
+        } else if resp.hovered() {
+            ui.painter().rect_filled(rect, egui::Rounding::same(0.0), ui.visuals().faint_bg_color);
         }
+        // 工具图标：选中强调色，其余次要色，开发中更淡
+        let icon_color = if *selected {
+            crate::theme::accent(dark)
+        } else if *wip {
+            ui.visuals().weak_text_color()
+        } else {
+            crate::theme::txt2(dark)
+        };
+        let ir = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 16.0, rect.center().y), egui::vec2(15.0, 15.0));
+        crate::icons::draw(ui.painter(), crate::icons::tool_icon(id), ir, icon_color);
         // 名字（开发中我就画淡点）
         let text_color = if *wip {
             ui.visuals().weak_text_color()
@@ -2031,27 +2047,19 @@ fn render_tree_items(
             ui.visuals().text_color()
         };
         ui.painter().text(
-            egui::pos2(rect.left() + 12.0, rect.center().y),
+            egui::pos2(rect.left() + 30.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             name,
-            egui::FontId::proportional(13.0),
+            egui::FontId::proportional(12.5),
             text_color,
         );
         if *wip {
-            // 「开发中」徽标我做成右边一个小胶囊
-            let label = "开发中";
-            let font = egui::FontId::proportional(10.0);
-            let galley = ui.painter().layout_no_wrap(label.to_owned(), font, egui::Color32::PLACEHOLDER);
-            let bw = galley.size().x + 10.0;
-            let bh = 15.0;
-            let br = egui::Rect::from_min_size(
-                egui::pos2(rect.right() - bw - 8.0, rect.center().y - bh / 2.0),
-                egui::vec2(bw, bh));
-            ui.painter().rect_filled(br, egui::Rounding::same(bh / 2.0),
-                egui::Color32::from_rgba_unmultiplied(232, 184, 77, 32));
+            // 「开发中」只留弱化小字，不套胶囊底
+            let font = egui::FontId::proportional(11.0);
+            let galley = ui.painter().layout_no_wrap("开发中".to_owned(), font, egui::Color32::PLACEHOLDER);
             ui.painter().galley(
-                egui::pos2(br.center().x - galley.size().x / 2.0, br.center().y - galley.size().y / 2.0),
-                galley, crate::theme::WARN);
+                egui::pos2(rect.right() - galley.size().x - 8.0, rect.center().y - galley.size().y / 2.0),
+                galley, ui.visuals().weak_text_color());
         }
         if resp.clicked() {
             *want_select = Some(id.clone());
@@ -2244,12 +2252,12 @@ fn render_charts(ui: &mut egui::Ui, charts: &[ChartData], expanded: Option<usize
             egui::Frame::none()
                 .fill(ui.visuals().extreme_bg_color)
                 .stroke(egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color))
-                .rounding(egui::Rounding::same(6.0))
-                .inner_margin(egui::Margin::same(10.0))
+                .rounding(egui::Rounding::same(2.0))
+                .inner_margin(egui::Margin::same(8.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         // 仪表盘风：标题左对齐大号加粗
-                        ui.label(egui::RichText::new(&c.title).size(15.0).strong());
+                        ui.label(egui::RichText::new(&c.title).size(14.0).strong());
                         if !c.key.is_empty() {
                             ui.label(egui::RichText::new(&c.key).small().weak());
                         }
@@ -2293,6 +2301,8 @@ fn render_charts(ui: &mut egui::Ui, charts: &[ChartData], expanded: Option<usize
     }
 }
 
+
+
 /// 折线图（ping 的延迟走势、crc 的多接口对比）我用 egui_plot 画，悬浮取值和框选放大它原生就支持。
 fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
     if c.series.is_empty() {
@@ -2324,8 +2334,12 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
         plot = plot.include_y(0.0).include_x(0.0)
             .set_margin_fraction(egui::vec2(0.0, 0.0));
     }
+    let (mut max_x, mut max_y) = (0.0_f64, 0.0_f64);
+    for s in &c.series { for p in &s.points { if p.len() >= 2 { max_x = max_x.max(p[0]); max_y = max_y.max(p[1]); } } }
+    for (i, v) in c.secondary.iter().enumerate() { max_x = max_x.max(i as f64); max_y = max_y.max(*v); }
     plot
         .show(ui, |plot_ui| {
+            if all_nonneg { let (mn, mx) = network_toolkit_ui::model::nonneg_bounds(max_x, max_y); plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max(mn, mx)); }
             for (idx, s) in c.series.iter().enumerate() {
                 let pts: Vec<[f64; 2]> = s.points.iter()
                     .filter(|p| p.len() >= 2)
@@ -2442,7 +2456,7 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
             let (rect, resp) = ui.allocate_exact_size(
                 egui::vec2(bar_w, bar_h), egui::Sense::hover());
             let painter = ui.painter();
-            painter.rect_filled(rect, egui::Rounding::same(3.0),
+            painter.rect_filled(rect, egui::Rounding::same(0.0),
                 ui.visuals().widgets.inactive.bg_fill);
             for (tfrac, _) in &decade_ticks {
                 let x = rect.left() + rect.width() * tfrac;
@@ -2452,7 +2466,7 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
             }
             let fill = egui::Rect::from_min_size(rect.min,
                 egui::vec2(rect.width() * frac, rect.height()));
-            painter.rect_filled(fill, egui::Rounding::same(3.0), color);
+            painter.rect_filled(fill, egui::Rounding::same(0.0), color);
             let val_text = if val < 0.0 && !is_loss {
                 format!("{}（重置）", fmt_num_cn(val))
             } else {
@@ -2506,6 +2520,9 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
             .include_x(0.0)
             .set_margin_fraction(egui::vec2(0.0, 0.0))
             .show(ui, |plot_ui| {
+                let my = pts.iter().map(|p| p[1]).fold(0.0_f64, f64::max);
+                let mx = pts.iter().map(|p| p[0]).fold(0.0_f64, f64::max);
+                let (mn, mx2) = network_toolkit_ui::model::nonneg_bounds(mx, my); plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max(mn, mx2));
                 plot_ui.line(
                     egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
                         .name(if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label })
@@ -2586,9 +2603,9 @@ fn render_hostscan(
     });
     ui.horizontal_wrapped(|ui| {
         for (txt, color) in [
-            ("存活", egui::Color32::from_rgb(52, 211, 153)),
-            ("离线", egui::Color32::from_rgb(248, 113, 113)),
-            ("未扫描", egui::Color32::from_rgb(100, 116, 139)),
+            ("存活", crate::theme::OK),
+            ("离线", crate::theme::ERR),
+            ("未扫描", egui::Color32::from_rgb(128, 128, 128)),
             ("扫描中", crate::theme::INFO),
         ] {
             ui.colored_label(color, "■");
@@ -2616,7 +2633,7 @@ fn render_hostscan(
                         let (fill, text_color) = if is_scanning {
                             (crate::theme::INFO, egui::Color32::WHITE)
                         } else if !scanned {
-                            (egui::Color32::from_rgb(71, 85, 105), egui::Color32::LIGHT_GRAY)
+                            (egui::Color32::from_rgb(82, 82, 82), egui::Color32::LIGHT_GRAY)
                         } else if alive {
                             (crate::theme::OK, egui::Color32::from_rgb(16, 28, 20))
                         } else {
@@ -2686,7 +2703,7 @@ fn render_scan_detail(ui: &mut egui::Ui, hs: &HostScanState) {
         for (port, name) in BADGES {
             let open = info.ports.contains(&port);
             let (txt, color) = if open {
-                (format!("{}✓", name), egui::Color32::from_rgb(52, 211, 153))
+                (format!("{}✓", name), crate::theme::OK)
             } else {
                 (format!("{}✗", name), egui::Color32::GRAY)
             };
@@ -3194,3 +3211,4 @@ fn render_file_picker(ctx: &egui::Context, st: &mut FilePickerState, confirm: &m
         }
     }
 }
+

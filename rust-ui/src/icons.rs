@@ -10,6 +10,7 @@ use eframe::egui;
 pub enum Icon {
     Play, Stop, Sun, Contrast, Clock, Layers, Key, Download, Folder, Refresh,
     Search, Shield, Chart, Filter, Info, Check, X, Alert, Scan, Terminal, Table,
+    Activity, Save, List, Globe, Calc, FileText, Compare, Refresh2,
 }
 
 /// 我把 24x24 的设计坐标换算到实际要画的矩形上。
@@ -33,7 +34,7 @@ pub fn draw(p: &egui::Painter, icon: Icon, rect: egui::Rect, color: egui::Color3
         Icon::Stop => {
             p.rect_stroke(
                 egui::Rect::from_two_pos(s(&rect, 7.0, 7.0), s(&rect, 17.0, 17.0)),
-                2.0,
+                0.0,
                 st,
             );
         }
@@ -185,14 +186,58 @@ pub fn draw(p: &egui::Painter, icon: Icon, rect: egui::Rect, color: egui::Color3
             p.line_segment([s(&rect, 7.0, 12.0), s(&rect, 17.0, 12.0)], st2);
         }
         Icon::Terminal => {
-            p.rect_stroke(egui::Rect::from_two_pos(s(&rect, 3.0, 5.0), s(&rect, 21.0, 19.0)), 2.0, st);
+            p.rect_stroke(egui::Rect::from_two_pos(s(&rect, 3.0, 5.0), s(&rect, 21.0, 19.0)), 1.0, st);
             p.add(egui::Shape::line(vec![s(&rect, 6.5, 9.0), s(&rect, 9.5, 12.0), s(&rect, 6.5, 15.0)], st));
             p.line_segment([s(&rect, 12.5, 15.0), s(&rect, 16.0, 15.0)], st);
         }
         Icon::Table => {
-            p.rect_stroke(egui::Rect::from_two_pos(s(&rect, 3.0, 5.0), s(&rect, 21.0, 19.0)), 2.0, st);
+            p.rect_stroke(egui::Rect::from_two_pos(s(&rect, 3.0, 5.0), s(&rect, 21.0, 19.0)), 1.0, st);
             p.line_segment([s(&rect, 3.0, 10.5), s(&rect, 21.0, 10.5)], st);
             p.line_segment([s(&rect, 10.0, 5.0), s(&rect, 10.0, 19.0)], st);
+        }
+        Icon::Activity => {
+            p.add(egui::Shape::line(vec![s(&rect,3.0,12.0),s(&rect,7.0,12.0),s(&rect,10.0,5.0),s(&rect,14.0,19.0),s(&rect,17.0,12.0),s(&rect,21.0,12.0)], st));
+        }
+        Icon::Save => {
+            p.rect_stroke(egui::Rect::from_two_pos(s(&rect,4.0,4.0),s(&rect,20.0,20.0)),1.0,st);
+            p.rect_stroke(egui::Rect::from_two_pos(s(&rect,8.0,4.0),s(&rect,16.0,9.0)),0.0,st);
+            p.rect_stroke(egui::Rect::from_two_pos(s(&rect,7.0,14.0),s(&rect,17.0,20.0)),0.0,st);
+        }
+        Icon::List => {
+            for y in [6.0,12.0,18.0] {
+                p.circle_filled(s(&rect,5.0,y), w*0.7, color);
+                p.line_segment([s(&rect,9.0,y),s(&rect,20.0,y)], st);
+            }
+        }
+        Icon::Globe => {
+            let c=s(&rect,12.0,12.0); let r=rect.width()*8.5/24.0;
+            p.circle_stroke(c,r,st);
+            p.line_segment([s(&rect,3.5,12.0),s(&rect,20.5,12.0)],st);
+            p.add(egui::Shape::line(vec![s(&rect,12.0,3.5),s(&rect,8.5,8.0),s(&rect,8.5,16.0),s(&rect,12.0,20.5),s(&rect,15.5,16.0),s(&rect,15.5,8.0),s(&rect,12.0,3.5)],st));
+        }
+        Icon::Calc => {
+            p.rect_stroke(egui::Rect::from_two_pos(s(&rect,5.0,3.0),s(&rect,19.0,21.0)),1.0,st);
+            p.line_segment([s(&rect,8.0,7.5),s(&rect,16.0,7.5)],st2);
+            for (x,y) in [(8.5,12.0),(12.0,12.0),(15.5,12.0),(8.5,16.0),(12.0,16.0),(15.5,16.0)] {
+                p.circle_filled(s(&rect,x,y), w*0.65, color);
+            }
+        }
+        Icon::FileText => {
+            p.add(egui::Shape::line(vec![s(&rect,6.0,3.0),s(&rect,15.0,3.0),s(&rect,19.0,7.0),s(&rect,19.0,21.0),s(&rect,6.0,21.0),s(&rect,6.0,3.0)],st));
+            p.line_segment([s(&rect,9.0,12.0),s(&rect,16.0,12.0)],st);
+            p.line_segment([s(&rect,9.0,16.0),s(&rect,16.0,16.0)],st);
+        }
+        Icon::Compare => {
+            p.rect_stroke(egui::Rect::from_two_pos(s(&rect,3.0,5.0),s(&rect,10.0,19.0)),0.0,st);
+            p.rect_stroke(egui::Rect::from_two_pos(s(&rect,14.0,5.0),s(&rect,21.0,19.0)),0.0,st);
+            p.line_segment([s(&rect,5.0,9.0),s(&rect,8.0,9.0)],st);
+            p.line_segment([s(&rect,16.0,13.0),s(&rect,19.0,13.0)],st);
+        }
+        Icon::Refresh2 => {
+            p.add(egui::Shape::line(vec![s(&rect,5.0,8.0),s(&rect,17.0,8.0)],st));
+            p.add(egui::Shape::line(vec![s(&rect,14.0,5.0),s(&rect,17.5,8.0),s(&rect,14.0,11.0)],st));
+            p.add(egui::Shape::line(vec![s(&rect,19.0,16.0),s(&rect,7.0,16.0)],st));
+            p.add(egui::Shape::line(vec![s(&rect,10.0,13.0),s(&rect,6.5,16.0),s(&rect,10.0,19.0)],st));
         }
     }
 }
@@ -202,7 +247,7 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, text: &str) -> bool {
     icon_button_ex(ui, icon, text, false)
 }
 
-/// primary 传 true 我就给琥珀实底，留给「运行」这种主操作按钮用。
+/// primary 传 true 我就给强调色边框加中性底，留给「运行」这种主操作按钮用，不铺实底。
 pub fn icon_button_ex(ui: &mut egui::Ui, icon: Icon, text: &str, primary: bool) -> bool {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER);
@@ -213,16 +258,9 @@ pub fn icon_button_ex(ui: &mut egui::Ui, icon: Icon, text: &str, primary: bool) 
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
     let v = ui.style().interact(&resp);
     let (bg, fg, stroke) = if primary {
-        let accent = if ui.visuals().dark_mode {
-            egui::Color32::from_rgb(240, 164, 92)
-        } else {
-            egui::Color32::from_rgb(186, 112, 38)
-        };
-        (accent, if ui.visuals().dark_mode {
-            egui::Color32::from_rgb(32, 24, 12)
-        } else {
-            egui::Color32::WHITE
-        }, egui::Stroke::NONE)
+        // 主按钮强调色实底白字（VS Code 式），只此一处铺色
+        (crate::theme::accent(ui.visuals().dark_mode), egui::Color32::WHITE,
+         egui::Stroke::new(1.0, crate::theme::accent(ui.visuals().dark_mode)))
     } else {
         (v.weak_bg_fill, v.fg_stroke.color, v.bg_stroke)
     };
@@ -239,4 +277,25 @@ pub fn icon_button_ex(ui: &mut egui::Ui, icon: Icon, text: &str, primary: bool) 
         fg,
     );
     resp.clicked()
+}
+
+/// 每个工具一个图标，侧栏和标题区共用。
+pub fn tool_icon(id: &str) -> Icon {
+    match id {
+        "crc_compare" => Icon::Compare,
+        "crc_trend" => Icon::Chart,
+        "ping_check" => Icon::Activity,
+        "host_scan" => Icon::Scan,
+        "iface_collect" => Icon::List,
+        "iface_desc" => Icon::FileText,
+        "batch_backup" => Icon::Save,
+        "ip_extract" => Icon::Filter,
+        "ip_calc" => Icon::Calc,
+        "session_extract" => Icon::Terminal,
+        "session_rename" => Icon::FileText,
+        "session_sync" => Icon::Refresh2,
+        "zte_check" => Icon::Shield,
+        "demo_scan" => Icon::Search,
+        _ => Icon::Layers,
+    }
 }
