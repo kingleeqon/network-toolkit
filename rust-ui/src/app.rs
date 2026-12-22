@@ -1787,10 +1787,15 @@ impl eframe::App for MainApp {
                 if let Some(si) = cols.iter().position(|c| c == "状态") {
                     view_rows.retain(|r| {
                         let s = r.get(si).map(|x| x.as_str()).unwrap_or("");
-                        let ok = s.contains("成功") && !s.contains("失败");
+                        // 各工具状态词不统一：网段扫描是存活/离线，别的工具是成功/失败，
+                        // 以前只认"成功"，存活主机点成功筛选全被筛掉。
+                        let ok = (s.contains("成功") || s.contains("存活") || s.contains("在线") || s == "OK")
+                            && !s.contains("失败") && !s.contains("离线");
+                        let bad = s.contains("失败") || s.contains("离线") || s.contains("超时")
+                            || s.contains("错误") || s.contains("FAIL");
                         match self.status_filter {
                             StatusFilter::Success => ok,
-                            StatusFilter::Fail => !ok,
+                            StatusFilter::Fail => bad,
                             StatusFilter::All => true,
                         }
                     });
@@ -1823,12 +1828,13 @@ impl eframe::App for MainApp {
             let ui_scale = self.ui_scale;
         let chart_expanded = self.chart_expanded;
             let total_rows = self.result_rows.len();
+            let cur_tool = self.selected.clone().unwrap_or_default();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 match active.as_str() {
                     "result" => render_result_panel(ui, &cols, &view_rows, sort_col, sort_asc,
                         filter, status_filter, exp_path, exp_msg, &mut want_sort,
                         &mut want_export_kind, &mut want_history, &mut want_open_dir,
-                        ui_scale, total_rows, running_here),
+                        ui_scale, total_rows, running_here, &cur_tool),
                     "log" => render_logs(ui, logs, &mut want_export_log, &mut want_clear_logs),
                     "summary" => render_summary(ui, ctrl),
                     "chart" => render_charts(ui, charts, chart_expanded, &mut want_expand_chart),
@@ -2320,6 +2326,10 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
         .filter(|p| p.len() >= 2)
         .all(|p| p[1] >= 0.0)
         && c.secondary.iter().all(|v| *v >= 0.0);
+    let (mut min_x, mut max_x, mut max_y) = (f64::MAX, 0.0_f64, 0.0_f64);
+    for s in &c.series { for p in &s.points { if p.len() >= 2 { min_x = min_x.min(p[0]); max_x = max_x.max(p[0]); max_y = max_y.max(p[1]); } } }
+    for (i, v) in c.secondary.iter().enumerate() { min_x = min_x.min(i as f64); max_x = max_x.max(i as f64); max_y = max_y.max(*v); }
+    if !min_x.is_finite() { min_x = 0.0; }
     let mut plot = egui_plot::Plot::new(format!("plot_{}", c.key))
         .height(height)
         .legend(egui_plot::Legend::default())
@@ -2328,18 +2338,23 @@ fn render_line_chart(ui: &mut egui::Ui, c: &ChartData, height: f32) {
         .allow_zoom(true)
         .allow_scroll(true);
     if all_nonneg {
-        // include_y(0) 只保证 0 在范围内，默认边距还会把下限拖到负数区
-        // 画出负刻度（Ping 延迟图实测）；边距清零 + 双轴含 0 才钉死下限。
-        // x 轴同理：包序号/日期序号从 0 起，不出现负序号刻度。
-        plot = plot.include_y(0.0).include_x(0.0)
+        // y 下限钉 0；x 从第一个数据点起（Ping 序号从 1 开始贴左轴，
+        // 以前 include_x(0) 硬塞个 0 刻度，数据离纵轴老远看着别扭）。
+        plot = plot.include_y(0.0).include_y(max_y * 1.15).include_x(min_x).include_x(max_x + (max_x - min_x).max(1.0) * 0.02)
             .set_margin_fraction(egui::vec2(0.0, 0.0));
     }
-    let (mut max_x, mut max_y) = (0.0_f64, 0.0_f64);
-    for s in &c.series { for p in &s.points { if p.len() >= 2 { max_x = max_x.max(p[0]); max_y = max_y.max(p[1]); } } }
-    for (i, v) in c.secondary.iter().enumerate() { max_x = max_x.max(i as f64); max_y = max_y.max(*v); }
     plot
         .show(ui, |plot_ui| {
-            if all_nonneg { let (mn, mx) = network_toolkit_ui::model::nonneg_bounds(max_x, max_y); plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max(mn, mx)); }
+            if all_nonneg {
+                // 每帧钳制可视范围：拖动/滚轮缩放后也不许露出 y<0 或 x<首点，
+                // 以前只在定界时钉 0，鼠标一拖负数区就出来了。
+                let b = plot_ui.plot_bounds();
+                let (mut lo, mut hi) = (b.min(), b.max());
+                let mut changed = false;
+                if lo[1] < 0.0 { hi[1] -= lo[1]; lo[1] = 0.0; changed = true; }
+                if lo[0] < min_x { hi[0] += min_x - lo[0]; lo[0] = min_x; changed = true; }
+                if changed { plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max(lo, hi)); }
+            }
             for (idx, s) in c.series.iter().enumerate() {
                 let pts: Vec<[f64; 2]> = s.points.iter()
                     .filter(|p| p.len() >= 2)
@@ -2388,9 +2403,12 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
         "单位：{}{}", vl, if use_log { "（对数坐标）" } else { "" }
     )).small().weak());
     let avail = ui.available_width();
-    let label_w = (avail * 0.30).clamp(110.0, 230.0);
-    let note_w = (avail * 0.22).clamp(0.0, 220.0);
-    let bar_w = (avail - label_w - note_w - 24.0).clamp(90.0, 560.0);
+    let label_w = (avail * 0.26).clamp(110.0, 210.0);
+    // 数值单独占一列定宽右对齐，备注再占一列：以前数值画在条尾，
+    // 长条的数值直接压到右侧设备名上重叠，短条数值又飘在中间不对齐。
+    let value_w = 72.0_f32;
+    let note_w = (avail * 0.24).clamp(0.0, 240.0);
+    let bar_w = (avail - label_w - value_w - note_w - 32.0).clamp(90.0, 560.0);
     // 对数刻度位置：每个数量级一条网格线 + 刻度标签（1千/1万/10万…），
     // 与 Python 版排行图同一口径；全正数据不出现负刻度
     let decade_ticks: Vec<(f32, String)> = if use_log {
@@ -2472,23 +2490,35 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
             } else {
                 fmt_num_cn(val)
             };
-            painter.text(
-                egui::pos2(fill.right() + 4.0, rect.center().y),
-                egui::Align2::LEFT_CENTER, val_text,
-                egui::FontId::proportional(
-                    if is_loss || (c.horizontal && i < 3 && val > 0.0) { 12.0 } else { 11.0 }),
-                ui.visuals().text_color());
             resp.on_hover_text(format!("{}：{}", label, fmt_num(val)));
-            if !note.is_empty() && note_w > 40.0 {
-                ui.label(egui::RichText::new(truncate_chars(&note, 26)).small().weak())
-                    .on_hover_text(&note);
+            // 数值列定宽右对齐，所有行数值右边缘齐平
+            ui.allocate_ui_with_layout(
+                egui::vec2(value_w, 17.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.label(egui::RichText::new(val_text).size(
+                        if is_loss || (c.horizontal && i < 3 && val > 0.0) { 12.0 } else { 11.0 }));
+                },
+            );
+            if note_w > 40.0 {
+                // 备注列定宽截断+悬浮全名，不再被数值压住
+                ui.allocate_ui_with_layout(
+                    egui::vec2(note_w, 17.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        if !note.is_empty() {
+                            ui.label(egui::RichText::new(truncate_chars(&note, 24)).small().weak())
+                                .on_hover_text(&note);
+                        }
+                    },
+                );
             }
         });
     }
     // 刻度行：与条区同宽对齐，标出每个数量级的位置
     if !decade_ticks.is_empty() {
         ui.horizontal(|ui| {
-            ui.add_space(label_w + 8.0);
+            ui.add_space(label_w + ui.spacing().item_spacing.x);
             let (rect, _) = ui.allocate_exact_size(
                 egui::vec2(bar_w, 14.0), egui::Sense::hover());
             let painter = ui.painter();
@@ -2520,9 +2550,13 @@ fn render_bar_chart(ui: &mut egui::Ui, c: &ChartData) {
             .include_x(0.0)
             .set_margin_fraction(egui::vec2(0.0, 0.0))
             .show(ui, |plot_ui| {
-                let my = pts.iter().map(|p| p[1]).fold(0.0_f64, f64::max);
-                let mx = pts.iter().map(|p| p[0]).fold(0.0_f64, f64::max);
-                let (mn, mx2) = network_toolkit_ui::model::nonneg_bounds(mx, my); plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max(mn, mx2));
+                // 同折线图：拖动/缩放后钳制，不露负数区
+                let b = plot_ui.plot_bounds();
+                let (mut lo, mut hi) = (b.min(), b.max());
+                let mut changed = false;
+                if lo[1] < 0.0 { hi[1] -= lo[1]; lo[1] = 0.0; changed = true; }
+                if lo[0] < 0.0 { hi[0] -= lo[0]; lo[0] = 0.0; changed = true; }
+                if changed { plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max(lo, hi)); }
                 plot_ui.line(
                     egui_plot::Line::new(egui_plot::PlotPoints::new(pts))
                         .name(if c.secondary_label.is_empty() { "累计" } else { &c.secondary_label })
@@ -2698,16 +2732,22 @@ fn render_scan_detail(ui: &mut egui::Ui, hs: &HostScanState) {
         (23, "Telnet"), (512, "Rlogin"), (80, "HTTP"), (443, "HTTPS"),
         (445, "SMB"), (3306, "MySQL"), (6379, "Redis"), (8080, "8080"),
     ];
-    ui.label(egui::RichText::new("常见服务：").small());
+    // ✓/✗ 在目标字体里没字形，画出来是 □，用户看不懂；改汉字开/关 + 底色徽章
+    ui.label(egui::RichText::new("常见服务（绿=开放，灰=未开放）：").small());
     ui.horizontal_wrapped(|ui| {
         for (port, name) in BADGES {
             let open = info.ports.contains(&port);
-            let (txt, color) = if open {
-                (format!("{}✓", name), crate::theme::OK)
+            let (txt, fg, bg) = if open {
+                (format!("{} 开", name), egui::Color32::WHITE, crate::theme::OK)
             } else {
-                (format!("{}✗", name), egui::Color32::GRAY)
+                (format!("{} 关", name), ui.visuals().weak_text_color(),
+                 ui.visuals().widgets.inactive.bg_fill)
             };
-            ui.colored_label(color, egui::RichText::new(txt).small());
+            egui::Frame::none().fill(bg).rounding(egui::Rounding::same(2.0))
+                .inner_margin(egui::Margin::symmetric(5.0, 2.0))
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(txt).small().color(fg));
+                });
         }
     });
     ui.separator();
@@ -2715,13 +2755,17 @@ fn render_scan_detail(ui: &mut egui::Ui, hs: &HostScanState) {
         ui.label("无开放端口");
     } else {
         ui.label(format!("开放端口（{} 个）：", info.ports.len()));
-        for chunk in info.ports.chunks(4) {
-            let parts: Vec<String> = chunk.iter().map(|p| {
+        // 三列网格定宽排齐：以前 4 个挤一行用 | 分隔，长短不一看着乱
+        egui::Grid::new("open_ports").num_columns(3)
+            .spacing([14.0, 3.0]).striped(true).show(ui, |ui| {
+            for (i, p) in info.ports.iter().enumerate() {
                 let svc = common_service(*p);
-                if svc.is_empty() { format!("{}", p) } else { format!("{} {}", p, svc) }
-            }).collect();
-            ui.label(egui::RichText::new(parts.join(" | ")).small().monospace());
-        }
+                let txt = if svc.is_empty() { format!("{}", p) }
+                          else { format!("{} {}", p, svc) };
+                ui.label(egui::RichText::new(txt).small().monospace());
+                if (i + 1) % 3 == 0 { ui.end_row(); }
+            }
+        });
     }
     if let Some(smb) = &info.smb {
         ui.separator();
@@ -2914,6 +2958,7 @@ fn render_result_panel(
     ui_scale: f32,
     total_rows: usize,
     running: bool,
+    tool_id: &str,
 ) {
     ui.horizontal_wrapped(|ui| {
         ui.label("状态：");
@@ -2951,7 +2996,17 @@ fn render_result_panel(
         if running {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("运行中，正在等首批结果…（每个目标跑完先出一行，持续模式默认 60 秒收尾）");
+                // 等待文案按工具区分：以前写死 Ping 的持续模式说明，
+                // CRC 对比等模块运行中也显示 Ping 的话，用户以为串台了。
+                ui.label(match tool_id {
+                    "ping_check" => "运行中，正在等首批结果…（每个目标跑完先出一行，持续模式默认 60 秒收尾）",
+                    "crc_compare" => "运行中，正在对比昨日/今日日志…（进度见上方，结果跑完一次性出表）",
+                    "crc_trend" => "运行中，正在统计历史趋势…（跑完在图表页出排行图）",
+                    "host_scan" => "运行中，正在扫描存活 IP…（格子在扫描页实时点亮）",
+                    "iface_collect" | "iface_desc" => "运行中，正在逐台采集…（每台跑完先出一行）",
+                    "batch_backup" => "运行中，正在逐台备份配置…（每台跑完先出一行）",
+                    _ => "运行中，正在等首批结果…",
+                });
             });
         } else {
             ui.label(if filter.is_empty() && *status_filter == StatusFilter::All { "本次未产生结果数据" } else { "无匹配结果" });
@@ -2976,9 +3031,9 @@ fn render_result_panel(
         for row in rows {
             for col in 0..cols.len().max(1) {
                 let text = row.get(col).cloned().unwrap_or_default();
-                if text.contains("失败") || text.contains("超时") || text.contains("FAIL") {
+                if text.contains("失败") || text.contains("离线") || text.contains("超时") || text.contains("FAIL") {
                     ui.colored_label(crate::theme::ERR, text);
-                } else if text.contains("成功") || text == "OK" {
+                } else if text.contains("成功") || text.contains("存活") || text == "OK" {
                     ui.colored_label(crate::theme::OK, text);
                 } else {
                     ui.label(text);
