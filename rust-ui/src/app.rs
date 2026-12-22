@@ -1540,10 +1540,11 @@ impl eframe::App for MainApp {
             ui.horizontal(|ui| {
                 // 品牌区纯文字加一个小方块图标，不摆圆角色块
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                let a = crate::theme::accent(dark);
                 ui.painter().rect(rect, egui::Rounding::same(2.0),
-                    ui.visuals().faint_bg_color, ui.visuals().widgets.noninteractive.bg_stroke);
-                crate::icons::draw(ui.painter(), crate::icons::Icon::Shield, rect.shrink(3.0),
-                    crate::theme::txt2(dark));
+                    egui::Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 0x33),
+                    egui::Stroke::new(1.0, a));
+                crate::icons::draw(ui.painter(), crate::icons::Icon::Shield, rect.shrink(3.0), a);
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new("network-toolkit").size(14.0).strong());
                 ui.label(egui::RichText::new("Rust UI · Python 引擎").small().weak());
@@ -1611,7 +1612,11 @@ impl eframe::App for MainApp {
                             seen_cats.push(cat.clone());
                             ui.add_space(8.0);
                             // 分类标题我用小字、弱化、靠左，别跟底下的工具项抢眼
-                            ui.label(egui::RichText::new(cat).size(11.0).strong().color(crate::theme::txt2(dark)));
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(3.0, 11.0), egui::Sense::hover());
+                                ui.painter().rect_filled(r, egui::Rounding::same(1.0), crate::theme::accent(dark));
+                                ui.label(egui::RichText::new(cat).size(11.0).strong().color(crate::theme::txt2(dark)));
+                            });
                             ui.add_space(2.0);
                             render_tree_items(ui, &tree, cat, &mut want_select);
                         }
@@ -1642,7 +1647,13 @@ impl eframe::App for MainApp {
             };
             // 标题区我放名字、版本角标和描述
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(&t.name).size(14.0).strong());
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+                let a = crate::theme::accent(dark);
+                ui.painter().rect(rect, egui::Rounding::same(2.0),
+                    egui::Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 0x2a),
+                    egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 0x66)));
+                crate::icons::draw(ui.painter(), crate::icons::tool_icon(&t.id), rect.shrink(4.0), a);
+                ui.label(egui::RichText::new(&t.name).size(15.0).strong());
                 if !t.version.is_empty() {
                     ui.label(egui::RichText::new(format!("v{}", t.version)).small().weak());
                 }
@@ -1662,6 +1673,10 @@ impl eframe::App for MainApp {
             // 参数表单直接照着清单里的 schema 画
             let tid = form_tool_id.clone().unwrap_or_default();
             if !form_collapsed {
+            egui::Frame::group(ui.style()).fill(ui.visuals().faint_bg_color)
+                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                .rounding(egui::Rounding::same(3.0)).inner_margin(egui::Margin::same(10.0))
+                .show(ui, |ui| {
             egui::Grid::new("form").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 for (key, spec, val, enabled) in form_local.iter_mut() {
                     ui.add_enabled(*enabled, egui::Label::new(&spec.label));
@@ -1678,6 +1693,7 @@ impl eframe::App for MainApp {
 
             // 参数区底下的历史结果小面板（原版摆在参数右边，窄屏才收起来；
             // 这里直接放下面，双击某条就把结果读进结果表）
+            });
             if has_files_param {
                 ui.add_space(6.0);
                 egui::CollapsingHeader::new(format!("历史结果（结果输出目录）· {} 个", files_local.len()))
@@ -2005,17 +2021,25 @@ fn render_tree_items(
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::click());
         if *selected {
             // 选中的：浅灰底（比悬停深一档）+ 左侧 2px 强调条，方角
-            let sel_bg = if dark {
-                egui::Color32::from_rgb(56, 56, 56)
-            } else {
-                egui::Color32::from_rgb(224, 224, 224)
-            };
+            let a = crate::theme::accent(dark);
+            let sel_bg = egui::Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), if dark { 0x2e } else { 0x24 });
             ui.painter().rect_filled(rect, egui::Rounding::same(0.0), sel_bg);
             let bar = egui::Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height()));
             ui.painter().rect_filled(bar, egui::Rounding::same(0.0), crate::theme::accent(dark));
         } else if resp.hovered() {
             ui.painter().rect_filled(rect, egui::Rounding::same(0.0), ui.visuals().faint_bg_color);
         }
+        // 工具图标：选中强调色，其余次要色，开发中更淡
+        let icon_color = if *selected {
+            crate::theme::accent(dark)
+        } else if *wip {
+            ui.visuals().weak_text_color()
+        } else {
+            crate::theme::txt2(dark)
+        };
+        let ir = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 16.0, rect.center().y), egui::vec2(15.0, 15.0));
+        crate::icons::draw(ui.painter(), crate::icons::tool_icon(id), ir, icon_color);
         // 名字（开发中我就画淡点）
         let text_color = if *wip {
             ui.visuals().weak_text_color()
@@ -2023,7 +2047,7 @@ fn render_tree_items(
             ui.visuals().text_color()
         };
         ui.painter().text(
-            egui::pos2(rect.left() + 12.0, rect.center().y),
+            egui::pos2(rect.left() + 30.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             name,
             egui::FontId::proportional(12.5),

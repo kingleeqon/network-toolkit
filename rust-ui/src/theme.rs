@@ -10,40 +10,40 @@
 use eframe::egui;
 
 // 语义色：深浅两个主题共用这一套，降过饱和，只表状态
-pub const OK: egui::Color32 = egui::Color32::from_rgb(111, 162, 135);
-pub const ERR: egui::Color32 = egui::Color32::from_rgb(196, 106, 100);
-pub const WARN: egui::Color32 = egui::Color32::from_rgb(194, 161, 92);
+pub const OK: egui::Color32 = egui::Color32::from_rgb(34, 160, 90);
+pub const ERR: egui::Color32 = egui::Color32::from_rgb(220, 60, 50);
+pub const WARN: egui::Color32 = egui::Color32::from_rgb(217, 150, 20);
 pub const INFO: egui::Color32 = egui::Color32::from_rgb(122, 156, 192);
 
 // 图表配色与 Python core/chart_style.py 同口径：仪表盘风（用户选定）。
 // 排行前三名红/橙/黄突出，其余蓝；多线分类色；这里整体降一档饱和，
 // 跟中性灰底搭着不刺眼。重置橙（靠「（重置）」文字与第 2 名区分）、零灰、严重丢包红。
-pub const CHART_PRIMARY: egui::Color32 = egui::Color32::from_rgb(91, 132, 174);
+pub const CHART_PRIMARY: egui::Color32 = egui::Color32::from_rgb(59, 130, 246);
 pub const CHART_TOP: [egui::Color32; 3] = [
-    egui::Color32::from_rgb(184, 84, 78),
-    egui::Color32::from_rgb(176, 122, 74),
-    egui::Color32::from_rgb(194, 154, 63),
+    egui::Color32::from_rgb(220, 38, 38),
+    egui::Color32::from_rgb(249, 115, 22),
+    egui::Color32::from_rgb(234, 179, 8),
 ];
-pub const CHART_ALERT: egui::Color32 = egui::Color32::from_rgb(184, 84, 78);
-pub const CHART_RESET: egui::Color32 = egui::Color32::from_rgb(176, 122, 74);
-pub const CHART_CUM: egui::Color32 = egui::Color32::from_rgb(176, 122, 74);
+pub const CHART_ALERT: egui::Color32 = egui::Color32::from_rgb(220, 38, 38);
+pub const CHART_RESET: egui::Color32 = egui::Color32::from_rgb(249, 115, 22);
+pub const CHART_CUM: egui::Color32 = egui::Color32::from_rgb(249, 115, 22);
 pub const CHART_ZERO: egui::Color32 = egui::Color32::from_rgb(154, 154, 154);
 pub const CHART_SERIES: [egui::Color32; 10] = [
-    egui::Color32::from_rgb(91, 132, 174),
-    egui::Color32::from_rgb(176, 122, 74),
-    egui::Color32::from_rgb(94, 150, 104),
-    egui::Color32::from_rgb(132, 116, 158),
-    egui::Color32::from_rgb(184, 84, 78),
-    egui::Color32::from_rgb(84, 142, 158),
-    egui::Color32::from_rgb(168, 112, 130),
-    egui::Color32::from_rgb(188, 128, 72),
-    egui::Color32::from_rgb(112, 118, 160),
-    egui::Color32::from_rgb(128, 156, 84),
+    egui::Color32::from_rgb(59, 130, 246),
+    egui::Color32::from_rgb(249, 115, 22),
+    egui::Color32::from_rgb(34, 160, 90),
+    egui::Color32::from_rgb(139, 92, 246),
+    egui::Color32::from_rgb(220, 38, 38),
+    egui::Color32::from_rgb(8, 145, 178),
+    egui::Color32::from_rgb(219, 39, 119),
+    egui::Color32::from_rgb(217, 119, 6),
+    egui::Color32::from_rgb(99, 102, 241),
+    egui::Color32::from_rgb(101, 163, 13),
 ];
 
 // 唯一强调色：克制蓝，只给选中 / 链接 / 主按钮边框
-const ACCENT_DARK: egui::Color32 = egui::Color32::from_rgb(106, 150, 196);
-const ACCENT_LIGHT: egui::Color32 = egui::Color32::from_rgb(62, 105, 160);
+const ACCENT_DARK: egui::Color32 = egui::Color32::from_rgb(79, 140, 220);
+const ACCENT_LIGHT: egui::Color32 = egui::Color32::from_rgb(37, 99, 235);
 
 /// 当前主题用哪个强调色，我从这儿取。
 pub fn accent(dark: bool) -> egui::Color32 {
