@@ -38,3 +38,10 @@ jobs:
         run: |
           python scripts/ui_test.py
           Write-Host done
+      - name: return screenshots via annotations
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path shots.txt) {
+            Get-Content shots.txt | Where-Object { $_ -match '^(crc_compare|ping_check|crc_trend) ' } | ForEach-Object { Write-Host "::error::$_" }
+          }
