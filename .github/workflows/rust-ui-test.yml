@@ -38,33 +38,3 @@ jobs:
         run: |
           python scripts/ui_test.py
           Write-Host done
-      - name: return crc_compare screenshot part1
-        if: always()
-        shell: pwsh
-        run: |
-          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { $_ -match '^crc_compare [0-5] ' } | ForEach-Object { Write-Host "::error::$_" } }
-      - name: return crc_compare screenshot part2
-        if: always()
-        shell: pwsh
-        run: |
-          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { $_ -match '^crc_compare ([6-9]|1[0-9]) ' } | ForEach-Object { Write-Host "::error::$_" } }
-      - name: return ping_check screenshot part1
-        if: always()
-        shell: pwsh
-        run: |
-          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { $_ -match '^ping_check [0-5] ' } | ForEach-Object { Write-Host "::error::$_" } }
-      - name: return ping_check screenshot part2
-        if: always()
-        shell: pwsh
-        run: |
-          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { $_ -match '^ping_check ([6-9]|1[0-9]) ' } | ForEach-Object { Write-Host "::error::$_" } }
-      - name: return crc_trend screenshot part1
-        if: always()
-        shell: pwsh
-        run: |
-          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { $_ -match '^crc_trend [0-5] ' } | ForEach-Object { Write-Host "::error::$_" } }
-      - name: return crc_trend screenshot part2
-        if: always()
-        shell: pwsh
-        run: |
-          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { $_ -match '^crc_trend ([6-9]|1[0-9]) ' } | ForEach-Object { Write-Host "::error::$_" } }
