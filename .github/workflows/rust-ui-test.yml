@@ -38,3 +38,18 @@ jobs:
         run: |
           python scripts/ui_test.py
           Write-Host done
+      - name: return crc_compare screenshot
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { $_ -match '^crc_compare ' } | ForEach-Object { Write-Host "::error::$_" } }
+      - name: return ping_check screenshot
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { $_ -match '^ping_check ' } | ForEach-Object { Write-Host "::error::$_" } }
+      - name: return crc_trend screenshot
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { $_ -match '^crc_trend ' } | ForEach-Object { Write-Host "::error::$_" } }
