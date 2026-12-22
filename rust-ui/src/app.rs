@@ -1427,6 +1427,7 @@ impl eframe::App for MainApp {
             }
         }
         self.drain_events();
+        if self.selftest_done { if let Ok(tab) = std::env::var("NTK_UI_SELFTEST_TAB") { self.active_tab = tab; } }
         self.drain_deep_events();
         self.drain_dyn_options();
         self.drain_preview();

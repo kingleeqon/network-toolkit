@@ -17,6 +17,7 @@ def run_tool(tool, params, timeout=120, clean=True):
     if clean: shutil.rmtree(os.path.join("output",tool), ignore_errors=True)
     before=snapshot(tool)
     env=dict(os.environ); env["NTK_UI_SELFTEST_TOOL"]=tool; env["NTK_UI_SELFTEST_PARAMS"]=json.dumps(params); env["LP_NUM_THREADS"]="1"
+    if tool=="ping_check": env["NTK_UI_SELFTEST_TAB"]="chart"
     p=subprocess.Popen([r"rust-ui\dist\network-toolkit-ui.exe"], env=env)
     note(tool+" launched")
     try:
@@ -34,8 +35,6 @@ def run_tool(tool, params, timeout=120, clean=True):
                 note(tool+" produced "+str(new)+" status="+status)
                 try:
                     time.sleep(3)
-                    if tool=='ping_check':
-                        import pyautogui; pyautogui.click(436,368); time.sleep(1)
                     from PIL import ImageGrab
                     import base64, io
                     img=ImageGrab.grab().convert("RGB"); img.thumbnail((600,600))
