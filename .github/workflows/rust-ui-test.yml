@@ -38,33 +38,33 @@ jobs:
         run: |
           python scripts/ui_test.py
           Write-Host done
-      - name: shot crc_compare 0
+      - name: return crc_compare screenshot part1
         if: always()
         shell: pwsh
         run: |
-          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { 我把工具图标补齐了，页面加了层次但不回 AI 味 -like "crc_compare *" } | Select-Object -Skip 0 -First 6 | ForEach-Object { Write-Host "::error::我把工具图标补齐了，页面加了层次但不回 AI 味" } }
-      - name: shot crc_compare 1
+          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { $_ -match '^crc_compare [0-5] ' } | ForEach-Object { Write-Host "::error::$_" } }
+      - name: return crc_compare screenshot part2
         if: always()
         shell: pwsh
         run: |
-          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { 我把工具图标补齐了，页面加了层次但不回 AI 味 -like "crc_compare *" } | Select-Object -Skip 6 -First 6 | ForEach-Object { Write-Host "::error::我把工具图标补齐了，页面加了层次但不回 AI 味" } }
-      - name: shot ping_check 0
+          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { $_ -match '^crc_compare ([6-9]|1[0-9]) ' } | ForEach-Object { Write-Host "::error::$_" } }
+      - name: return ping_check screenshot part1
         if: always()
         shell: pwsh
         run: |
-          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { 我把工具图标补齐了，页面加了层次但不回 AI 味 -like "ping_check *" } | Select-Object -Skip 0 -First 6 | ForEach-Object { Write-Host "::error::我把工具图标补齐了，页面加了层次但不回 AI 味" } }
-      - name: shot ping_check 1
+          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { $_ -match '^ping_check [0-5] ' } | ForEach-Object { Write-Host "::error::$_" } }
+      - name: return ping_check screenshot part2
         if: always()
         shell: pwsh
         run: |
-          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { 我把工具图标补齐了，页面加了层次但不回 AI 味 -like "ping_check *" } | Select-Object -Skip 6 -First 6 | ForEach-Object { Write-Host "::error::我把工具图标补齐了，页面加了层次但不回 AI 味" } }
-      - name: shot crc_trend 0
+          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { $_ -match '^ping_check ([6-9]|1[0-9]) ' } | ForEach-Object { Write-Host "::error::$_" } }
+      - name: return crc_trend screenshot part1
         if: always()
         shell: pwsh
         run: |
-          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { 我把工具图标补齐了，页面加了层次但不回 AI 味 -like "crc_trend *" } | Select-Object -Skip 0 -First 6 | ForEach-Object { Write-Host "::error::我把工具图标补齐了，页面加了层次但不回 AI 味" } }
-      - name: shot crc_trend 1
+          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { $_ -match '^crc_trend [0-5] ' } | ForEach-Object { Write-Host "::error::$_" } }
+      - name: return crc_trend screenshot part2
         if: always()
         shell: pwsh
         run: |
-          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { 我把工具图标补齐了，页面加了层次但不回 AI 味 -like "crc_trend *" } | Select-Object -Skip 6 -First 6 | ForEach-Object { Write-Host "::error::我把工具图标补齐了，页面加了层次但不回 AI 味" } }
+          if (Test-Path shots.txt) { Get-Content shots.txt | Where-Object { $_ -match '^crc_trend ([6-9]|1[0-9]) ' } | ForEach-Object { Write-Host "::error::$_" } }
