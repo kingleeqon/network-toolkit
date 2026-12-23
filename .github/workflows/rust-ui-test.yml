@@ -38,3 +38,39 @@ jobs:
         run: |
           python scripts/ui_test.py
           Write-Host done
+      - name: shot crc_compare part 1
+        if: always()
+        shell: pwsh
+        run: python scripts/emit_shot.py crc_compare 0 9
+      - name: shot crc_compare part 2
+        if: always()
+        shell: pwsh
+        run: python scripts/emit_shot.py crc_compare 9 18
+      - name: shot crc_compare part 3
+        if: always()
+        shell: pwsh
+        run: python scripts/emit_shot.py crc_compare 18 27
+      - name: shot ping_check part 1
+        if: always()
+        shell: pwsh
+        run: python scripts/emit_shot.py ping_check 0 9
+      - name: shot ping_check part 2
+        if: always()
+        shell: pwsh
+        run: python scripts/emit_shot.py ping_check 9 18
+      - name: shot ping_check part 3
+        if: always()
+        shell: pwsh
+        run: python scripts/emit_shot.py ping_check 18 27
+      - name: shot crc_trend part 1
+        if: always()
+        shell: pwsh
+        run: python scripts/emit_shot.py crc_trend 0 9
+      - name: shot crc_trend part 2
+        if: always()
+        shell: pwsh
+        run: python scripts/emit_shot.py crc_trend 9 18
+      - name: shot crc_trend part 3
+        if: always()
+        shell: pwsh
+        run: python scripts/emit_shot.py crc_trend 18 27
