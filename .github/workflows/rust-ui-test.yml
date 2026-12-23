@@ -8,10 +8,6 @@ permissions:
 jobs:
   ui:
     runs-on: windows-2022
-    strategy:
-      fail-fast: false
-      matrix:
-        tool: [crc_trend]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -42,23 +38,3 @@ jobs:
         run: |
           python scripts/ui_test.py
           Write-Host done
-      - name: shot part 1
-        if: always()
-        shell: pwsh
-        run: python scripts/emit_shot.py ${{ matrix.tool }} 0 9
-      - name: shot part 2
-        if: always()
-        shell: pwsh
-        run: python scripts/emit_shot.py ${{ matrix.tool }} 9 18
-      - name: shot part 3
-        if: always()
-        shell: pwsh
-        run: python scripts/emit_shot.py ${{ matrix.tool }} 18 27
-      - name: shot part 4
-        if: always()
-        shell: pwsh
-        run: python scripts/emit_shot.py ${{ matrix.tool }} 27 36
-      - name: shot part 5
-        if: always()
-        shell: pwsh
-        run: python scripts/emit_shot.py ${{ matrix.tool }} 36 45
