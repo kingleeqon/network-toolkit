@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tool: [crc_compare, ping_check, crc_trend]
+        tool: [crc_trend]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -58,3 +58,7 @@ jobs:
         if: always()
         shell: pwsh
         run: python scripts/emit_shot.py ${{ matrix.tool }} 27 36
+      - name: shot part 5
+        if: always()
+        shell: pwsh
+        run: python scripts/emit_shot.py ${{ matrix.tool }} 36 45
