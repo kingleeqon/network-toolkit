@@ -45,8 +45,8 @@ def run_tool(tool, params, timeout=120, clean=True):
                             f.write("%s %d %s\n"%(tool,i//4000,b64[i:i+4000]))
                     note(tool+" screenshot chunks "+str((len(b64)+5999)//4000))
                     if tool=="crc_compare":
-                        for i in range(0,len(b64),850):
-                            note("SHOT %d %s"%(i//850,b64[i:i+3800]))
+                        for i in range(0,len(b64),3800):
+                            note("SHOT %d %s"%(i//3800,b64[i:i+3800]))
                 except Exception as e:
                     note(tool+" screenshot failed "+repr(e))
                 return status in ("SUCCEEDED","PARTIAL","FAILED")
@@ -54,6 +54,8 @@ def run_tool(tool, params, timeout=120, clean=True):
         if p.poll() is None: p.kill()
     note(tool+" no result"); return False
 ok1=run_tool("crc_compare",{"yesterday_dir":os.path.join(root,"2026-12-13"),"today_dir":os.path.join(root,"2026-12-14")})
+if os.environ.get("NTK_SHOT_ONLY"):
+    sys.exit(0 if ok1 else 1)
 ok2=run_tool("ping_check",{"single_target":"127.0.0.1","packet_count":"4"})
 # trend 需要 compare 历史：不要删 output，history_dir 指向 output 根
 ok3=run_tool("crc_trend",{"history_dir":os.path.abspath("output")},clean=False)
