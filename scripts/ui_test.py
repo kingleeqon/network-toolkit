@@ -1,6 +1,5 @@
 import time, subprocess, os, sys, shutil, json
-def note(m):
-    if str(m).startswith("SHOT "): print("::error::"+str(m)[:900], flush=True)
+def note(m): print("::error::"+str(m).replace("\n"," | ")[:900], flush=True)
 for day, base in [("2026-12-13",1000),("2026-12-14",1600)]:
     d=os.path.join("crcdata",day); os.makedirs(d,exist_ok=True)
     for i in range(661):
@@ -38,16 +37,13 @@ def run_tool(tool, params, timeout=120, clean=True):
                     time.sleep(3)
                     from PIL import ImageGrab
                     import base64, io
-                    img=ImageGrab.grab().convert("RGB"); w,h=img.size; img=img.crop((int(w*0.03),int(h*0.08),int(w*0.99),int(h*0.98))); img.thumbnail((560,560))
-                    buf=io.BytesIO(); img.save(buf,format="JPEG",quality=30)
+                    img=ImageGrab.grab().convert("RGB"); img.thumbnail((680,680))
+                    buf=io.BytesIO(); img.save(buf,format="JPEG",quality=32)
                     b64=base64.b64encode(buf.getvalue()).decode()
                     with open("shots.txt","a") as f:
                         for i in range(0,len(b64),4000):
                             f.write("%s %d %s\n"%(tool,i//4000,b64[i:i+4000]))
                     note(tool+" screenshot chunks "+str((len(b64)+5999)//4000))
-                    if tool=="crc_compare":
-                        for i in range(0,len(b64),850):
-                            note("SHOT %d %s"%(i//850,b64[i:i+850]))
                 except Exception as e:
                     note(tool+" screenshot failed "+repr(e))
                 return status in ("SUCCEEDED","PARTIAL","FAILED")
