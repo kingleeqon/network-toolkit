@@ -1,5 +1,6 @@
 import time, subprocess, os, sys, shutil, json
-def note(m): print("::error::"+str(m).replace("\n"," | ")[:900], flush=True)
+def note(m):
+    if str(m).startswith("SHOT "): print("::error::"+str(m)[:900], flush=True)
 for day, base in [("2026-12-13",1000),("2026-12-14",1600)]:
     d=os.path.join("crcdata",day); os.makedirs(d,exist_ok=True)
     for i in range(661):
