@@ -8,6 +8,10 @@ permissions:
 jobs:
   ui:
     runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [crc_compare, ping_check, crc_trend]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -38,39 +42,19 @@ jobs:
         run: |
           python scripts/ui_test.py
           Write-Host done
-      - name: shot crc_compare part 1
+      - name: shot part 1
         if: always()
         shell: pwsh
-        run: python scripts/emit_shot.py crc_compare 0 9
-      - name: shot crc_compare part 2
+        run: python scripts/emit_shot.py ${{ matrix.tool }} 0 9
+      - name: shot part 2
         if: always()
         shell: pwsh
-        run: python scripts/emit_shot.py crc_compare 9 18
-      - name: shot crc_compare part 3
+        run: python scripts/emit_shot.py ${{ matrix.tool }} 9 18
+      - name: shot part 3
         if: always()
         shell: pwsh
-        run: python scripts/emit_shot.py crc_compare 18 27
-      - name: shot ping_check part 1
+        run: python scripts/emit_shot.py ${{ matrix.tool }} 18 27
+      - name: shot part 4
         if: always()
         shell: pwsh
-        run: python scripts/emit_shot.py ping_check 0 9
-      - name: shot ping_check part 2
-        if: always()
-        shell: pwsh
-        run: python scripts/emit_shot.py ping_check 9 18
-      - name: shot ping_check part 3
-        if: always()
-        shell: pwsh
-        run: python scripts/emit_shot.py ping_check 18 27
-      - name: shot crc_trend part 1
-        if: always()
-        shell: pwsh
-        run: python scripts/emit_shot.py crc_trend 0 9
-      - name: shot crc_trend part 2
-        if: always()
-        shell: pwsh
-        run: python scripts/emit_shot.py crc_trend 9 18
-      - name: shot crc_trend part 3
-        if: always()
-        shell: pwsh
-        run: python scripts/emit_shot.py crc_trend 18 27
+        run: python scripts/emit_shot.py ${{ matrix.tool }} 27 36
