@@ -38,17 +38,3 @@ jobs:
         run: |
           python scripts/ui_test.py
           Write-Host done
-      - name: shot part 1
-        shell: pwsh
-        env: { NTK_SHOT_ONLY: "1" }
-        run: |
-          python scripts/ui_test.py
-          python -c "lines=[l.split() for l in open(shots.txt) if l.startswith(crc_compare )]; print(::error::SHOTN +str(len(lines))); [print(::error::SHOT +l[1]+ +l[2]) for l in lines[:8]]"
-      - name: shot part 2
-        shell: pwsh
-        run: |
-          python -c "lines=[l.split() for l in open(shots.txt) if l.startswith(crc_compare )]; [print(::error::SHOT +l[1]+ +l[2]) for l in lines[8:16]]"
-      - name: shot part 3
-        shell: pwsh
-        run: |
-          python -c "lines=[l.split() for l in open(shots.txt) if l.startswith(crc_compare )]; [print(::error::SHOT +l[1]+ +l[2]) for l in lines[16:]]" 
