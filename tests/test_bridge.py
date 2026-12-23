@@ -10,7 +10,7 @@ import unittest.mock
 from pathlib import Path
 
 from core.bridge import BridgeRunner
-from core.exit_codes import CLI_FAILED, CLI_OK
+from core.exit_codes import CLI_CANCELLED, CLI_FAILED, CLI_OK
 from core.task_engine import CANCELLED, SUCCEEDED, TaskEngine
 from core.tool_base import BaseTool
 
@@ -74,7 +74,8 @@ class TestBridgeDrain(unittest.TestCase):
             started = time.time()
             code = BridgeRunner(engine, out=out).run(timeout=0.3, cancel_grace=5)
             elapsed = time.time() - started
-            self.assertEqual(code, CLI_FAILED)
+            # 超时走取消通道：终态 CANCELLED、退出码 3，不再冒充失败
+            self.assertEqual(code, CLI_CANCELLED)
             self.assertEqual(engine.state, CANCELLED)
             self.assertLess(elapsed, 5)
 

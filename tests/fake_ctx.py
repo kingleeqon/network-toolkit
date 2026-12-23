@@ -13,6 +13,9 @@ class FakeCtx(object):
         self.logs = []
         self.messages = []
 
+    def cancelled(self):
+        return self.cancel_event.is_set()
+
     def log(self, msg, level="INFO", ip=None):
         self.logs.append((level, msg))
 

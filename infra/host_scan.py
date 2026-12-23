@@ -14,7 +14,7 @@ import struct
 import subprocess
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 _RE_TTL = re.compile(r"(?:TTL|ttl|生存时间)\s*[=:]\s*(\d+)")
@@ -152,28 +152,43 @@ def alive_scan(ips, timeout_ms=600, ttl=255, concurrency=64,
                 name = ""
         return ip, (alive, rtt, hop, raw, name)
 
-    with ThreadPoolExecutor(max_workers=max(1, int(concurrency))) as pool:
+    # 不用 with/as_completed 死等：取消后未启动的直接放弃、在途 ping
+    # 由各自超时收尾，扫描立即返回（与 TaskContext.run_parallel 同口径）。
+    # 以前 as_completed 会把剩余 IP 逐个跑完（每台都回"已取消"行），
+    # /24 段取消后还要等一轮并发排空才停。
+    pool = ThreadPoolExecutor(max_workers=max(1, int(concurrency)))
+    try:
         futures = {pool.submit(work, ip): ip for ip in ips}
-        for fut in as_completed(futures):
-            ip = futures[fut]
-            name = ""
-            try:
-                _ip, (alive, rtt, hop, raw, name) = fut.result()
-            except Exception as exc:
-                alive, rtt, hop, raw = False, None, None, str(exc)
-            with lock:
-                done += 1
-                out.append((ip, alive, rtt, hop, raw, name))
-            if on_one:
+        pending = set(futures)
+        while pending:
+            if cancel_event is not None and cancel_event.is_set():
+                for f in pending:
+                    f.cancel()
+                break
+            done_set, pending = wait(pending, timeout=0.2,
+                                     return_when=FIRST_COMPLETED)
+            for fut in done_set:
+                ip = futures[fut]
+                name = ""
                 try:
-                    on_one(ip, alive, rtt, hop, name)
-                except Exception:
-                    pass
-            if progress:
-                try:
-                    progress(done, total)
-                except Exception:
-                    pass
+                    _ip, (alive, rtt, hop, raw, name) = fut.result()
+                except Exception as exc:
+                    alive, rtt, hop, raw = False, None, None, str(exc)
+                with lock:
+                    done += 1
+                    out.append((ip, alive, rtt, hop, raw, name))
+                if on_one:
+                    try:
+                        on_one(ip, alive, rtt, hop, name)
+                    except Exception:
+                        pass
+                if progress:
+                    try:
+                        progress(done, total)
+                    except Exception:
+                        pass
+    finally:
+        pool.shutdown(wait=False)
     return out
 
 

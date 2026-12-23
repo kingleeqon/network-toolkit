@@ -499,6 +499,20 @@ class CrcTrendTool(BaseTool):
         iface_raw = (params.get("iface") or "").strip()
         emitted = 0
         warnings = []   # 部分完成原因：进摘要并让状态判 PARTIAL，不静默降级
+
+        def _cancelled():
+            """阶段检查点：取消就交已出图表数收尾，不再画新图。"""
+            if not ctx.cancelled():
+                return False
+            ctx.log("已取消，停止生成后续图表（已生成 %d 张）" % emitted,
+                    level="WARN")
+            emit("done", {"summary": {"total": emitted, "charts": emitted,
+                                      "history_rows": len(df),
+                                      "history_days": len(all_dates),
+                                      "analysis_date": date,
+                                      "cancelled": True},
+                          "warnings": warnings + ["用户取消，图表未生成完"]})
+            return True
         ctx.log("排行统计口径：%s 单日增量（%d 条记录）" % (date, len(day)))
         # 当日负差值=计数器重置：排行只排正增长，重置单独计数提示，
         # 不让负数混进排行冒充「改善」，也不静默吞掉
@@ -511,6 +525,8 @@ class CrcTrendTool(BaseTool):
             ctx.log("TopN=%d 超过单图上限，实际展示前 %d 条" % (top_n, _PER_CHART_MAX),
                     level="WARN")
 
+        if _cancelled():
+            return
         # 1) 全局 TopN 排行
         if params.get("show_global", True):
             rank = ch.daily_rank(day, date=date, top_n=limit)
@@ -528,6 +544,8 @@ class CrcTrendTool(BaseTool):
                 ctx.log("当日无接口差值数据，跳过全局排行", level="WARN")
                 warnings.append("当日无接口差值数据，全局排行图未生成")
 
+        if _cancelled():
+            return
         # 2) 持续恶化接口
         if params.get("show_worsening", True):
             need = int(params.get("worsen_days", 3))
@@ -551,9 +569,13 @@ class CrcTrendTool(BaseTool):
                         emit("chart", {"figure": fig, "title": title})
                         emitted += 1
 
+        if _cancelled():
+            return
         # 3) 按厂商排行（单日）
         if params.get("show_vendor", False):
             for vendor in ch.list_vendors(day):
+                if _cancelled():
+                    return
                 sub = day[day[ch._COL_VENDOR] == vendor]
                 rank = ch.daily_rank(sub, date=date, top_n=limit)
                 if rank is None or rank.empty:
@@ -568,10 +590,14 @@ class CrcTrendTool(BaseTool):
                     emit("chart", {"figure": fig, "title": title})
                     emitted += 1
 
+        if _cancelled():
+            return
         # 4) 按设备排行（单日）
         if params.get("show_device", False):
             devices = self._pick_devices(day, device, int(params.get("max_devices", 5)))
             for dev in devices:
+                if _cancelled():
+                    return
                 sub = day[day[ch._COL_DEVICE] == dev]
                 rank = ch.daily_rank(sub, date=date, top_n=limit)
                 if rank is None or rank.empty:
@@ -586,6 +612,8 @@ class CrcTrendTool(BaseTool):
                     emit("chart", {"figure": fig, "title": title})
                     emitted += 1
 
+        if _cancelled():
+            return
         # 5) 走势图（支持多接口对比）
         if params.get("show_trend", False):
             ifaces = [x.strip() for x in iface_raw.replace("，", ",").split(",") if x.strip()]
@@ -631,6 +659,8 @@ class CrcTrendTool(BaseTool):
                                                 % (device, len(ifaces))})
                         emitted += 1
                 for iface in ifaces:
+                    if _cancelled():
+                        return
                     fig = self._trend_figure(Figure, df, device, iface)
                     if fig is None:
                         ctx.log("接口「%s」在该设备下不足 2 天数据，已跳过" % iface,

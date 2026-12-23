@@ -272,6 +272,12 @@ pub struct ControlInfo {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub chart_files: Vec<String>,
+    /// 终态是否为用户取消（state=CANCELLED 时 true）
+    #[serde(default)]
+    pub cancelled: bool,
+    /// 取消宽限到期工具未收尾、引擎强行落盘（仍是 CANCELLED 终态）
+    #[serde(default)]
+    pub forced_cancel: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
