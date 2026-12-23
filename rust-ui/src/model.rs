@@ -408,6 +408,8 @@ pub struct DailyConfig {
     #[serde(default)] pub backup_enabled: bool,
     #[serde(default)] pub backup_root: String,
     #[serde(default)] pub daily_time: String,
+    // 应用开着时每天自动跑流水线；保存时同步成 daily_pipeline 定时条目
+    #[serde(default)] pub auto_enabled: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -533,6 +533,23 @@ def run_bridge_action(action, params):
     return CLI_FAILED
 
 
+def run_scheduler_daemon():
+    """常驻调度 sidecar 入口（Rust 界面拉起，界面关掉 stdin 关闭即退出）。
+
+    检查间隔默认 30 秒；NTK_SCHEDULER_INTERVAL 可调（真机验证时设小
+    一点不用干等），钳在 1~3600 秒，写错就用默认值。
+    """
+    from core.scheduler_daemon import run_scheduler_daemon as _run
+    interval = None
+    raw = os.environ.get("NTK_SCHEDULER_INTERVAL", "").strip()
+    if raw:
+        try:
+            interval = min(3600.0, max(1.0, float(raw)))
+        except ValueError:
+            interval = None
+    return _run(check_interval=interval)
+
+
 def _parse_cli_params(args):
     """把 --cli 后的 key=value 解析为原始字符串 dict。
 
@@ -585,6 +602,9 @@ def main():
     parser.add_argument("--bridge", metavar="TOOL_ID", help="桥接模式：stdout 输出 JSON 消息流（供 Rust UI）")
     parser.add_argument("--list-tools-json", action="store_true", help="以 JSON 输出工具清单（供 Rust UI）")
     parser.add_argument("--bridge-action", metavar="ACTION", help="一次性桥接命令（供 Rust UI）：deep_scan")
+    parser.add_argument("--scheduler-daemon", action="store_true",
+                        help="常驻调度 sidecar（供 Rust UI）：界面开着时到点自动跑定时任务，"
+                             "stdin/stdout 走 JSON 行协议")
     parser.add_argument("--params-stdin", action="store_true",
                         help="参数从 stdin 首行 JSON 读取（敏感参数不进命令行）")
     parser.add_argument("cli_args", nargs="*", help="--cli / --bridge / --bridge-action 参数，格式 key=value")
@@ -593,11 +613,12 @@ def main():
     # 统一在入口配日志：GUI 路径原先没有文件 handler，双击启动时日志全丢；
     # --cli 子进程走 cli_mode，不再和主程序抢 logs/app.log（跨天轮转冲突）
     if (args.cli or args.bridge or args.list_tools_json or args.bridge_action
-            or args.list_tools or args.selftest):
+            or args.scheduler_daemon or args.list_tools or args.selftest):
         # 所有无界面模式一律 UTF-8：--list-tools/--selftest 漏摁时，
         # 非中文代码页（cp1252）控制台打印中文直接 UnicodeEncodeError 崩掉
         _force_utf8_stdout()
-    _setup_logging(cli_mode=bool(args.cli or args.bridge or args.list_tools_json or args.bridge_action))
+    _setup_logging(cli_mode=bool(args.cli or args.bridge or args.list_tools_json
+                                 or args.bridge_action or args.scheduler_daemon))
 
     if args.list_tools:
         return list_tools()
@@ -618,6 +639,8 @@ def main():
         return run_bridge(args.bridge, _params())
     if args.bridge_action:
         return run_bridge_action(args.bridge_action, _params())
+    if args.scheduler_daemon:
+        return run_scheduler_daemon()
 
     return _launch_gui()
 

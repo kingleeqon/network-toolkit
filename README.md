@@ -170,7 +170,10 @@ python -m unittest discover -s tests -v     # 跑入库回归测试（脱敏样�
 
 两者互不影响：应用内调度在 `scripts/schedules.json` 存配置（不入库），
 Windows 计划任务由系统自己管。定时任务都是**子进程**跑（`--cli`），
-输出回流到界面「运行日志」，结果落各自任务目录。
+输出回流到界面「运行日志」，结果落各自任务目录。Rust 界面开着时由
+常驻调度进程（`main.py --scheduler-daemon`，界面自动拉起/关掉）负责
+到点触发，顶栏显示「定时：就绪/运行中」，「定时任务总览」里能看
+调度日志；多个界面同时开只许一个触发，不会重复跑。
 
 ### 每日自动跑「接口采集 + 配置备份 + CRC 对比」（Windows 计划任务）
 
@@ -257,7 +260,8 @@ network-toolkit/
 │   ├── bridge.py           # Rust UI 桥接：消息流 JSON 化（协议行纯 ASCII）
 │   ├── bridge_actions.py   # Rust UI 管理命令（定时/凭证/历史/自检）
 │   ├── chart_data.py       # 图表数据化（Figure → 结构化数据过桥）
-│   └── scheduler.py        # 应用内定时调度器（每工具一个时间点，子进程执行）
+│   ├── scheduler.py        # 应用内定时调度器（每工具一个时间点，子进程执行）
+│   └── scheduler_daemon.py # 常驻调度 sidecar（Rust 界面开着时到点触发）
 ├── infra/                 # 基础设施层
 │   ├── connector.py        # 双通道：netmiko / paramiko（+ telnetlib）
 │   ├── credential_store.py # 凭证加密（DPAPI 优先，Fernet 降级）

@@ -131,9 +131,13 @@ class ScheduleOverview(object):
             last = item.get("last") or {}
             last_txt = "-"
             if last:
-                ok = last.get("code") == 0
-                last_txt = "%s %s" % (last.get("at", "")[-5:], "成功" if ok
-                                       else "失败(%s)" % last.get("code"))
+                if last.get("code") is None:
+                    flag = "已触发(运行中/中断)"
+                elif last.get("code") == 0:
+                    flag = "成功"
+                else:
+                    flag = "失败(%s)" % last.get("code")
+                last_txt = "%s %s" % (last.get("at", "")[-5:], flag)
             state = self.manager.status_of(key)
             self._keys.append(key)
             self.tree.insert("", "end", iid=key, values=(
