@@ -368,6 +368,7 @@ class MyTool(BaseTool):
 | 6 | 自己读凭证文件 | 用 `ctx.get_credential(ref)`；凭证永不明文落盘 |
 | 7 | 往结果目录外写文件 | 只写 `ctx.output_dir` 与 `ctx.raw_dir` |
 | 8 | 「状态」「失败原因」两列自己填 | 框架会覆盖成统一中文文案，工具填空字符串即可 |
+| 9 | 长循环/分阶段重活不查取消 | 循环与阶段边界查 `ctx.cancelled()`，取消就尽快返回（引擎判 CANCELLED 并落盘），别再写 Excel/画图；并发项用 `run_parallel` 已内置 |
 
 ## 6. 连接层说明（双通道）
 
@@ -686,6 +687,7 @@ Supported parameter types: `text / password / int / bool / choice / file / dir /
 | 6 | Reading credential files yourself | Use `ctx.get_credential(ref)`; credentials are never stored in plain text |
 | 7 | Writing outside the result directory | Only write to `ctx.output_dir` and `ctx.raw_dir` |
 | 8 | Filling in "Status" / "Failure Reason" columns yourself | The framework overwrites them with unified Chinese text; leave empty strings |
+| 9 | Long loops / staged heavy work ignoring cancellation | Check `ctx.cancelled()` at loop and stage boundaries and return promptly (engine marks CANCELLED and persists results); do not start Excel/chart work after cancel. `run_parallel` already handles concurrent items |
 
 ### 6. Connection layer (dual channel)
 

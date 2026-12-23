@@ -14,6 +14,7 @@
 CLI_OK = 0          # 全部成功（SUCCEEDED）
 CLI_FAILED = 1      # 失败/异常（FAILED，含全部设备失败）
 CLI_PARTIAL = 2     # 部分成功（PARTIAL，跑完但有失败项）
+CLI_CANCELLED = 3   # 用户取消（CANCELLED，已优雅收尾并落盘 summary）
 
 
 # —— 每日流水线（scripts/daily_crc.py）——
@@ -50,4 +51,6 @@ def describe(code, is_pipeline=False):
         return pipeline.get(code, "失败(退出码 %d)" % code)
     if code == CLI_PARTIAL:
         return "部分失败"
+    if code == CLI_CANCELLED:
+        return "已取消"
     return "失败(退出码 %d)" % code

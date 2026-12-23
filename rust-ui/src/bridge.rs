@@ -1,9 +1,10 @@
 //! 这层是我用来驱动 Python 子进程的：把 `--bridge` 拉起来，开个线程逐行读 stdout 解消息，
-//! 再通过 mpsc 递给界面线程；要停就往 stdin 写 cancel；进程退了把它回收掉。
+//! 再通过 mpsc 递给界面线程；要停就创建取消文件（stdin 参数写完必须关，见 spawn），
+//! Python 受理后回 cancelling 确认、优雅收尾到 CANCELLED 终态；进程退了把它回收掉。
 //! 目标是 Rust 1.77.2 跑 Win7，所以我只用了标准库，没碰任何只在 unix 上才有的接口。
 use crate::model::{parse_line, Manifest, RawMessage};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc::{self, Receiver, Sender}, Arc};
 
@@ -107,6 +108,44 @@ fn stderr_log_path(app_dir: &str, tag: &str) -> Option<std::path::PathBuf> {
         .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
         .collect();
     Some(dir.join(format!("stderr_{}_{}.log", safe, stamp)))
+}
+
+/// 取消优雅收尾宽限（秒）：点取消后先等 Python 确认并收尾到 CANCELLED，
+/// 超过这个时间进程还没退才强杀进程树兜底。以前是 5 秒直接强杀，
+/// summary/result 都来不及落盘。环境变量 NTK_CANCEL_GRACE_SECS 可调
+/// （自测用小值），钳在 2..=600。
+pub const CANCEL_GRACE_SECS: u64 = 60;
+
+fn cancel_grace() -> std::time::Duration {
+    let secs = std::env::var("NTK_CANCEL_GRACE_SECS").ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|v| v.clamp(2, 600))
+        .unwrap_or(CANCEL_GRACE_SECS);
+    std::time::Duration::from_secs(secs)
+}
+
+/// 本次运行专属的取消文件路径 `output/_ui/cancel_<工具>_<时间>_<pid>.flag`。
+/// 路径经环境变量 NTK_CANCEL_FILE 传给 Python，点取消时我创建该文件，
+/// Python 轮询到就受理。唯一名避免上一轮残留文件误杀新任务；
+/// 建不了目录返回 None（取消退化为宽限后强杀，界面会明说）。
+fn cancel_file_path(app_dir: &str, tool_id: &str) -> Option<std::path::PathBuf> {
+    let dir = std::path::Path::new(app_dir).join("output").join("_ui");
+    std::fs::create_dir_all(&dir).ok()?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let safe: String = tool_id.chars()
+        .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    let path = dir.join(format!("cancel_{}_{}_{}.flag", safe, stamp, std::process::id()));
+    let _ = std::fs::remove_file(&path); // 同毫秒同 pid 重跑的残留先清掉
+    Some(path)
+}
+
+/// 把取消请求落成文件。内容只作留痕，Python 只看文件是否存在。
+fn write_cancel_file(path: &std::path::Path) -> Result<(), String> {
+    std::fs::write(path, b"cancel\n").map_err(|e| format!("写入取消文件失败: {}", e))
 }
 
 /// stderr 日志只增不减会把 output/_ui 堆满（U4）：保留最近 50 个、
@@ -307,17 +346,32 @@ fn kill_process_tree(pid: u32) {
     }
 }
 
+/// 点一次「取消」的结果，界面据此给用户准确文案。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelOutcome {
+    /// 已下发优雅取消，等 Python 回 cancelling 确认并收尾到 CANCELLED；
+    /// 宽限到期还没退才强杀。再次点取消可立即强杀。
+    Requested,
+    /// 已在取消中又点了一次：按用户意愿立即强杀进程树。
+    ForceKilled,
+    /// 进程已经退了，没什么可取消的。
+    AlreadyExited,
+}
+
 /// 一个正在跑的 bridge 会话，我拿这个句柄管它。
 pub struct BridgeSession {
-    stdin: Option<ChildStdin>,
     rx: Receiver<BridgeEvent>,
     pid: u32,
     exited: Arc<AtomicBool>,
+    cancel_file: Option<std::path::PathBuf>,
+    cancel_requested: bool,
+    grace: std::time::Duration,
 }
 
 impl BridgeSession {
     /// 我把 `python <app_dir>/main.py --bridge <tool_id> --params-stdin` 拉起来
-    /// 参数经 stdin 首行 JSON 传入（敏感参数不进命令行），后续行发 cancel。
+    /// 参数经 stdin 首行 JSON 传入（敏感参数不进命令行），写完关 stdin；
+    /// 取消走取消文件（NTK_CANCEL_FILE），不靠 stdin。
     /// python_path 是解释器路径（打包时换成便携版 python.exe）
     /// app_dir 就是 main.py 待的那个目录
     pub fn spawn(
@@ -334,6 +388,14 @@ impl BridgeSession {
             .arg("--params-stdin");
         cmd.env("PYTHONIOENCODING", "utf-8");
         cmd.env("PYTHONUTF8", "1");
+        // 取消通道：唯一取消文件路径 + 强杀截止都经环境变量告诉 Python，
+        // 它据此在截止前先强行落盘 CANCELLED，强杀只是最后兜底
+        let grace = cancel_grace();
+        let cancel_file = cancel_file_path(app_dir, tool_id);
+        if let Some(p) = cancel_file.as_ref() {
+            cmd.env("NTK_CANCEL_FILE", p);
+        }
+        cmd.env("NTK_CANCEL_GRACE_SECS", grace.as_secs().to_string());
         // stderr 落盘：Windows 上 import 失败、编码炸、ping 子进程起不来，全在这儿留证
         let err_path = stderr_log_path(app_dir, tool_id);
         let err_stdio = match err_path.as_ref().and_then(|p| std::fs::File::create(p).ok()) {
@@ -354,19 +416,18 @@ impl BridgeSession {
         if let Some(fd) = stdin.as_mut() {
             // 首行参数 JSON。写完必须关 stdin：真机 A/B 探针证明 stdin 管道保持打开时
             // Python 子进程会卡在写 Excel 前的 pandas import（关 stdin 1.8 秒跑完）。
-            // 取消改走 kill_process_tree 兜底，不再靠 stdin cancel 指令。
+            // 所以取消不能靠 stdin 指令，改走取消文件（见 cancel()）。
             fd.write_all(params_stdin_line(params).as_bytes())
                 .map_err(|e| format!("写入 bridge 参数失败: {}", e))?;
             fd.flush().map_err(|e| e.to_string())?;
         }
         drop(stdin);
-        let stdin = None;
         let pid = child.id();
         let stdout = child.stdout.take().ok_or("bridge 子进程无 stdout")?;
         let (tx, rx): (Sender<BridgeEvent>, Receiver<BridgeEvent>) = mpsc::channel();
         let exited = Arc::new(AtomicBool::new(false));
         spawn_stdout_reader(child, stdout, tx, err_path, exited.clone());
-        Ok(Self { stdin, rx, pid, exited })
+        Ok(Self { rx, pid, exited, cancel_file, cancel_requested: false, grace })
     }
 
     /// 非阻塞地把当前已经到的事件捞出来。
@@ -376,26 +437,41 @@ impl BridgeSession {
         out
     }
 
-    /// 给子进程下发取消指令，并起一个强杀兜底：
-    /// 5 秒后子进程还没退出（工具没检查 cancel_event、卡在连接等），
-    /// 直接杀进程树，不让用户只能杀整个程序（S16）。
-    pub fn cancel(&mut self) -> Result<(), String> {
-        let sent = if let Some(fd) = self.stdin.as_mut() {
-            fd.write_all(b"{\"cmd\":\"cancel\"}\n").map_err(|e| e.to_string())?;
-            fd.flush().map_err(|e| e.to_string())?;
-            Ok(())
-        } else {
-            Err("stdin 不可用".into())
+    /// 是否已下发取消、正在等收尾（界面按钮文案/状态用）。
+    pub fn is_cancelling(&self) -> bool { self.cancel_requested }
+
+    /// 优雅取消：创建取消文件，Python 受理后回 cancelling 确认，
+    /// 工具在检查点收尾、终态 CANCELLED 落盘后进程自行退出。
+    /// 宽限（默认 60 秒）到期进程还没退，才强杀进程树兜底；
+    /// 取消中再点一次 = 用户要求立即强杀。
+    /// 取消文件写不进去时仍起宽限兜底并把错误报给界面，不假装已下发。
+    pub fn cancel(&mut self) -> Result<CancelOutcome, String> {
+        if self.exited.load(Ordering::SeqCst) {
+            return Ok(CancelOutcome::AlreadyExited);
+        }
+        if self.cancel_requested {
+            kill_process_tree(self.pid);
+            return Ok(CancelOutcome::ForceKilled);
+        }
+        self.cancel_requested = true;
+        let sent = match self.cancel_file.as_ref() {
+            Some(p) => write_cancel_file(p),
+            None => Err("取消文件路径不可用".into()),
         };
         let pid = self.pid;
         let exited = self.exited.clone();
+        let grace = self.grace;
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(5));
+            let deadline = std::time::Instant::now() + grace;
+            while std::time::Instant::now() < deadline {
+                if exited.load(Ordering::SeqCst) { return; }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
             if !exited.load(Ordering::SeqCst) {
                 kill_process_tree(pid);
             }
         });
-        sent
+        sent.map(|_| CancelOutcome::Requested)
     }
 }
 
@@ -405,6 +481,9 @@ impl Drop for BridgeSession {
     fn drop(&mut self) {
         if !self.exited.load(Ordering::SeqCst) {
             kill_process_tree(self.pid);
+        }
+        if let Some(p) = self.cancel_file.as_ref() {
+            let _ = std::fs::remove_file(p);
         }
     }
 }
@@ -427,10 +506,96 @@ mod tests {
     }
 
     #[test]
-    fn cancel_command_is_valid_json() {
-        let bytes = b"{\"cmd\":\"cancel\"}\n";
-        let v: serde_json::Value = serde_json::from_slice(&bytes[..bytes.len()-1]).unwrap();
-        assert_eq!(v["cmd"], "cancel");
+    fn cancel_file_write_creates_flag() {
+        let dir = std::env::temp_dir().join(format!(
+            "ntk-cancel-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cancel.flag");
+        let _ = std::fs::remove_file(&path);
+        assert!(!path.exists());
+        write_cancel_file(&path).unwrap();
+        assert!(path.exists(), "取消文件应被创建，Python 靠它受理取消");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn cancel_grace_is_generous_not_five_seconds() {
+        // 优雅取消宽限必须给工具留足收尾时间，不再是 5 秒强杀
+        assert!(CANCEL_GRACE_SECS >= 30);
+        assert!(cancel_grace() >= std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn cancelling_ack_and_cancelled_terminal_parse() {
+        let ack = parse_line(
+            r#"{"type":"__control__","payload":{"event":"cancelling","state":"CANCELLING","task_id":"abc","source":"cancel_file"}}"#)
+            .unwrap();
+        let c = ack.as_control().unwrap();
+        assert_eq!(c.event, "cancelling");
+        assert_eq!(c.state, "CANCELLING");
+        let fin = parse_line(
+            r#"{"type":"__control__","payload":{"event":"finished","state":"CANCELLED","exit_code":3,"cancelled":true,"forced_cancel":false,"stats":{"total":5,"success":5,"partial":0,"fail":0,"skipped":3}}}"#)
+            .unwrap();
+        let c = fin.as_control().unwrap();
+        assert_eq!(c.state, "CANCELLED");
+        assert_eq!(c.exit_code, 3);
+        assert!(c.cancelled);
+        assert!(!c.forced_cancel);
+    }
+
+    /// 端到端取消：真拉 Python bridge 跑 demo_scan，中途点取消，
+    /// 应先收到 cancelling 确认、终态 CANCELLED/退出码 3，
+    /// summary.json 落盘且状态一致，全程远小于强杀宽限。
+    /// 与上面 e2e 同理默认 ignore，手动/CI 跑。
+    #[test]
+    #[ignore]
+    fn e2e_cancel_demo_scan_via_cancel_file() {
+        let app_dir = std::env::var("NT_APP_DIR").unwrap_or_else(|_| "..".into());
+        let py = std::env::var("NT_PYTHON").unwrap_or_else(|_| "python3".into());
+        let params = vec![
+            ("count".to_string(), "200".to_string()),
+            ("concurrency".to_string(), "1".to_string()),
+            ("fail_rate".to_string(), "0".to_string()),
+        ];
+        let mut session = BridgeSession::spawn(&py, &app_dir, "demo_scan", &params).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let started = std::time::Instant::now();
+        assert_eq!(session.cancel().unwrap(), CancelOutcome::Requested);
+        assert!(session.is_cancelling());
+        let mut ack = false;
+        let mut finished = None;
+        let mut exit_code = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            for ev in session.try_recv() {
+                match ev {
+                    BridgeEvent::Message(m) if m.is_control() => {
+                        if let Some(c) = m.as_control() {
+                            if c.event == "cancelling" { ack = true; }
+                            if c.event == "finished" { finished = Some(c); }
+                        }
+                    }
+                    BridgeEvent::Exited(code) => exit_code = Some(code),
+                    _ => {}
+                }
+            }
+            if finished.is_some() && exit_code.is_some() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(ack, "应先收到 cancelling 确认");
+        let c = finished.expect("应收到 finished 终态");
+        assert_eq!(c.state, "CANCELLED");
+        assert_eq!(c.exit_code, 3);
+        assert!(c.cancelled);
+        assert_eq!(exit_code, Some(3));
+        assert!(started.elapsed() < std::time::Duration::from_secs(20),
+                "优雅收尾不该等满强杀宽限");
+        let summary_path = std::path::Path::new(&c.output_dir).join("summary.json");
+        let summary = std::fs::read_to_string(&summary_path)
+            .expect("取消后 summary.json 应落盘");
+        assert!(summary.contains("\"CANCELLED\""), "summary 状态应为 CANCELLED: {}", summary);
+        // 进程已退，再点取消是 AlreadyExited，不误杀
+        assert_eq!(session.cancel().unwrap(), CancelOutcome::AlreadyExited);
     }
 
     /// 这个我做了端到端：真把 Python bridge 拉起来跑一遍 demo_scan，验消息流和终态。

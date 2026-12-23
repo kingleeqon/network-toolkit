@@ -1,7 +1,7 @@
 //! 这是 Windows 上那套 egui 界面。
 //! 干活的还是 Python 那层：一启动我就去读清单，点运行就拉个 `--bridge` 子进程出来。
 //! 对账清单里 UI 那部分（U1-U10、U20、U21）都在这了，图表和网段扫描是后来数据化做好才补上的。
-use network_toolkit_ui::bridge::{call_action, load_manifest, run_action, BridgeEvent, BridgeSession};
+use network_toolkit_ui::bridge::{call_action, load_manifest, run_action, BridgeEvent, BridgeSession, CancelOutcome, CANCEL_GRACE_SECS};
 use network_toolkit_ui::model::{
     clean_param, clean_path, ChartData, ControlInfo, CredItem, DailyConfig, DeepInfo, HostScanPayload,
     cmp_cells, status_class, Manifest, ParamSpec, RawMessage, ScheduleEntry, Tool,
@@ -255,6 +255,7 @@ struct MainApp {
     // 跑着的会话和出来的结果
     session: Option<BridgeSession>,
     running_tool: Option<String>, // 正在跑的是哪个工具，结果/转圈只属于它
+    cancelling: bool,            // 已下发取消、等 Python 确认收尾到 CANCELLED
     stashed_events: Vec<BridgeEvent>, // 切到别的工具时先攒着，回来再回放
     saved_views: HashMap<String, SavedView>, // 每个工具自己的结果视图
     result_cols: Vec<String>,
@@ -336,6 +337,7 @@ impl MainApp {
             dyn_rxs: Vec::new(),
             session: None,
             running_tool: None,
+            cancelling: false,
             stashed_events: Vec::new(),
             saved_views: HashMap::new(),
             result_cols: Vec::new(),
@@ -557,6 +559,7 @@ impl MainApp {
             Ok(s) => {
                 self.session = Some(s);
                 self.running_tool = Some(id.clone());
+                self.cancelling = false;
                 self.result_rows.clear();
                 self.charts.clear();
                 self.hostscan = HostScanState::default();
@@ -591,8 +594,24 @@ impl MainApp {
             .unwrap_or_else(|| "当前任务".into());
         if let Some(s) = self.session.as_mut() {
             let (level, msg) = match s.cancel() {
-                Ok(_) => ("WARN", format!("已下发取消指令（{}）", name)),
-                Err(_) => ("WARN", format!("已请求停止（{}），任务将在几秒内强制终止", name)),
+                Ok(CancelOutcome::Requested) => {
+                    self.cancelling = true;
+                    ("WARN", format!(
+                        "已下发取消指令（{}），等待工具确认收尾；{} 秒未收尾将强制终止，再点一次立即强制停止",
+                        name, CANCEL_GRACE_SECS))
+                }
+                Ok(CancelOutcome::ForceKilled) => {
+                    ("WARN", format!("已强制终止（{}），在途项已放弃", name))
+                }
+                Ok(CancelOutcome::AlreadyExited) => {
+                    ("INFO", format!("任务已结束（{}），无需取消", name))
+                }
+                Err(e) => {
+                    self.cancelling = true;
+                    ("ERROR", format!(
+                        "取消指令下发失败（{}）：{}；{} 秒后将强制终止，再点一次立即强制停止",
+                        name, e, CANCEL_GRACE_SECS))
+                }
             };
             // 日志写回运行工具自己的页，别串到当前看的工具
             if self.selected == tool_id {
@@ -1321,18 +1340,31 @@ impl MainApp {
                     } else if let Some(d) = m.as_done() {
                         // done 的 summary 比 control 的 stats 全，我留着给汇总页和 KPI 兜底
                         self.done_summary = Some(d.summary);
+                    } else if m.is_control()
+                        && m.as_control().map(|c| c.event == "cancelling").unwrap_or(false) {
+                        // Python 已受理取消的确认：状态切「取消中」等 CANCELLED
+                        // 终态，不覆盖汇总、不切页
+                        self.cancelling = true;
+                        self.push_log("WARN",
+                            "工具已确认取消，正在收尾（已完成部分会落盘）…".into());
                     } else if m.is_control() {
                         self.control = m.as_control();
+                        self.cancelling = false;
                         // 先把要用的字段 clone 出来，松开 self.control 的借用，
                         // 不然下面 push_log（&mut self）会跟这个借用打架
                         let (state, exit, out_dir) = self.control.as_ref()
                             .map(|c| (c.state.clone(), c.exit_code, c.output_dir.clone()))
                             .unwrap_or_default();
-                        self.push_log(
-                            "INFO",
-                            format!("任务结束：state={} exit={} 耗时统计 {:?}", state, exit,
-                                self.control.as_ref().map(|c| &c.stats)),
-                        );
+                        if state == "CANCELLED" {
+                            self.push_log("WARN", format!(
+                                "任务已取消：已完成部分已落盘（退出码 {}）", exit));
+                        } else {
+                            self.push_log(
+                                "INFO",
+                                format!("任务结束：state={} exit={} 耗时统计 {:?}", state, exit,
+                                    self.control.as_ref().map(|c| &c.stats)),
+                            );
+                        }
                         // 失败了但没收到 error 消息（比如引擎直接 FAILED），也要让用户看见。
                         // 光说"看日志"等于让人自己翻，我把最后一条 ERROR 日志原文放弹窗里。
                         if state == "FAILED" && !self.notice.open {
@@ -1366,9 +1398,14 @@ impl MainApp {
                 BridgeEvent::Stderr(text) => { self.last_stderr = Some(text); }
                 BridgeEvent::Exited(code) => {
                     self.push_log("INFO", format!("子进程退出码：{}", code));
+                    // 取消终态退出码 3 / 强杀后退出都不是 Python 崩溃，
+                    // 别把 stderr 尾巴当异常弹窗吓用户
+                    let was_cancelling = self.cancelling
+                        || self.control.as_ref().map(|c| c.state == "CANCELLED").unwrap_or(false);
+                    self.cancelling = false;
                     // 非 0 退出就把 Python 的异常尾巴翻出来。以前 stderr 直接进 null，
                     // Windows 上缺依赖/编码炸只表现成"跑完了，一行结果都没有"。
-                    if code != 0 {
+                    if code != 0 && !was_cancelling {
                         if let Some(txt) = self.last_stderr.take() {
                             let tail = stderr_error_tail(&txt);
                             if !tail.is_empty() {
@@ -1768,7 +1805,8 @@ impl eframe::App for MainApp {
 
             ui.horizontal(|ui| {
                 if crate::icons::icon_button_ex(ui, crate::icons::Icon::Play, "运行", true) { want_run = true; }
-                if crate::icons::icon_button(ui, crate::icons::Icon::Stop, "取消") { want_cancel = true; }
+                let cancel_label = if self.cancelling { "强制停止" } else { "取消" };
+                if crate::icons::icon_button(ui, crate::icons::Icon::Stop, cancel_label) { want_cancel = true; }
                 ui.separator();
                 if t.show_kpi {
                     let (cur, total, _) = self_progress(&self.progress);
@@ -2228,10 +2266,22 @@ fn render_logs(
         });
 }
 
+/// 终态中文文案（汇总页）：原始枚举保留在括号里便于对账 summary.json。
+fn state_label(state: &str) -> String {
+    match state {
+        "SUCCEEDED" => "成功（SUCCEEDED）".into(),
+        "PARTIAL" => "部分完成（PARTIAL）".into(),
+        "FAILED" => "失败（FAILED）".into(),
+        "CANCELLED" => "已取消（CANCELLED）".into(),
+        "CANCELLING" => "取消中（CANCELLING）".into(),
+        other => other.to_string(),
+    }
+}
+
 fn render_summary(ui: &mut egui::Ui, ctrl: &Option<ControlInfo>) {
     if let Some(c) = ctrl {
         ui.label(format!("任务 ID：{}", c.task_id));
-        ui.label(format!("状态：{}", c.state));
+        ui.label(format!("状态：{}", state_label(&c.state)));
         ui.label(format!("退出码：{}", c.exit_code));
         ui.label(format!("输出目录：{}", c.output_dir));
         ui.separator();
