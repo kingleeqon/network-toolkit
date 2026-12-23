@@ -105,7 +105,7 @@
 |---|---|---|
 | B1 | `--bridge <tool_id>` 入口：复用 run_cli 的参数解析 + TaskEngine | [x] |
 | B2 | emit → stdout 逐行 JSON（Message 序列化） | [x] |
-| B3 | stdin：Rust 下发 cancel / 参数 | [x] |
+| B3 | 参数经 stdin 首行 JSON；取消走取消文件（NTK_CANCEL_FILE，stdin 须关闭防 pandas 卡死），Python 回 cancelling 确认、终态 CANCELLED/退出码 3 落盘，60 秒宽限到期才强杀 | [x] |
 | B4 | chart 消息数据化（Figure → 结构化数据，解决跨进程不可传对象） | [x] |
 | B5 | hostscan 消息透传（纯数据，本就可序列化） | [x] |
 | B6 | `--list-tools --json` 导出 manifest（工具 + ParamSpec + output_tabs） | [x] |

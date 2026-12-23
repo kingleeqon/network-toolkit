@@ -248,6 +248,10 @@ class CrcCompareTool(BaseTool):
         total_files = len(files)
 
         for i, filename in enumerate(files, 1):
+            if ctx.cancelled():
+                ctx.log("已取消，剩余 %d 个文件未对比" % (len(files) - i + 1),
+                        level="WARN")
+                break
             device_name = os.path.splitext(filename)[0]
             f2 = Path(t2) / filename
             f1 = Path(t1) / filename
@@ -301,6 +305,26 @@ class CrcCompareTool(BaseTool):
         changed_rows = [r for r in results if r[4] != 0]
         changed_rows.sort(key=lambda r: abs(r[4]), reverse=True)
         shown = changed_rows[:_MAX_RESULT_ROWS]
+
+        if ctx.cancelled():
+            # 取消后不写 Excel/不另存（重活），只把已对比出的变化行交出去，
+            # 终态由引擎判 CANCELLED，summary 里带 cancelled 标记
+            for r in shown:
+                emit("result", {"row": r, "status": "OK"})
+            ctx.log("CRC 对比已取消：已处理 %d/%d 设备，记录 %d 条"
+                    % (processed, total_files, len(results)), level="WARN")
+            emit("done", {"summary": {
+                              "total": processed,
+                              "devices_total": total_files,
+                              "devices_processed": processed,
+                              "devices_skipped": skipped,
+                              "records": len(results),
+                              "changed_interfaces": len(changed_rows),
+                              "shown_rows": len(shown),
+                              "date": date_str,
+                              "cancelled": True},
+                          "warnings": ["用户取消，对比未完成，Excel 未生成"]})
+            return
 
         out = self._write_excel(results, date_str, ctx)
         ctx.log("CRC 对比完成：成功 %d 设备 / 跳过 %d，记录 %d 条（日期 %s）-> %s"

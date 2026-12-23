@@ -6,7 +6,7 @@ run_parallel 内置并发、取消检查与异常隔离，工具无需自己写�
 """
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 from typing import Any, Callable, Dict, List, Optional
 
 from core.errors import map_fail_reason, redact_text, status_text
@@ -28,6 +28,17 @@ class TaskContext:
         self._err_log = None
         self._total = 0
         self._done = 0
+        self._log_lock = Lock()       # 取消指令可能来自别的线程，写日志要串行
+        self._logs_closed = False     # 引擎收尾关日志后，迟到的在途线程别再重开文件
+
+    # —— 取消检查点 ——
+    def cancelled(self):
+        """工具在循环/阶段边界调用：True 表示用户已请求取消，应尽快收尾返回。
+
+        返回后引擎统一判 CANCELLED 并落盘 summary/result，工具不要再
+        emit done 宣称跑完，也不要继续写 Excel/图表等重活。
+        """
+        return self.cancel_event.is_set()
 
     # —— 消息投递 ——
     def emit(self, type_, payload):
@@ -46,6 +57,14 @@ class TaskContext:
         界面里的「运行日志」是内存态，刷新就没了；采集这类任务动辄几十分钟，
         必须留一份可回查的文本。run.log 记全部，error.log 只记 WARN/ERROR。
         """
+        if self._logs_closed:
+            return
+        with self._log_lock:
+            self._write_log_locked(level, msg, ip)
+
+    def _write_log_locked(self, level, msg, ip=None):
+        if self._logs_closed:
+            return
         try:
             from datetime import datetime
             stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -68,7 +87,16 @@ class TaskContext:
             print("[WARN] 运行日志写入失败：%s" % exc, file=sys.stderr)
 
     def close(self):
-        """关掉 run.log/error.log 句柄（引擎收尾时调用，防 Windows 文件锁泄漏）。"""
+        """关掉 run.log/error.log 句柄（引擎收尾时调用，防 Windows 文件锁泄漏）。
+
+        置 _logs_closed：取消后被放弃的在途线程迟到 log 时不再重开文件，
+        免得 summary 已落盘后 run.log 又被写、句柄还泄漏。
+        """
+        with self._log_lock:
+            self._logs_closed = True
+            self._close_locked()
+
+    def _close_locked(self):
         for attr in ("_run_log", "_err_log"):
             handle = getattr(self, attr, None)
             if handle is not None:
@@ -177,8 +205,11 @@ class TaskContext:
             try:
                 while pending:
                     if self.cancel_event.is_set():
+                        not_started = sum(1 for f in pending if not f.done())
                         for f in pending:
                             f.cancel()
+                        self.log("已取消：未完成 %d 项记为跳过，在途项不再等待"
+                                 % not_started, level="WARN")
                         break        # 立即收尾，不再等剩余任务
                     # wait 带超时轮询：as_completed 会阻塞到第一个任务完成
                     # 才回到循环体，长超时任务在途时取消信号根本看不到

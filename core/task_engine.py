@@ -64,6 +64,10 @@ class TaskEngine:
         self.app_version = app_version
         self.operator = operator
         self._lock = threading.Lock()
+        self._finalize_lock = threading.Lock()  # 终态只落一次（优雅收尾/强行收尾竞态）
+        self._terminal = False       # 已进终态：迟到的结果/图表一律丢弃
+        self.forced_cancel = False   # 取消宽限内工具没收尾、引擎强行落盘
+        self._generation = 0         # 任务代次：强行收尾后的僵尸线程产出按代次丢弃
         self._closed = threading.Event()
         self._started_at = None
         self._errored = False
@@ -89,6 +93,8 @@ class TaskEngine:
         self.fail_reason_count = {}
         self.cancel_event = threading.Event()
         self._closed = threading.Event()
+        self._terminal = False
+        self.forced_cancel = False
         self._started_at = datetime.now()
         self._errored = False
         self._tool_done_payload = None
@@ -97,28 +103,62 @@ class TaskEngine:
         self.warnings = []
         self.chart_files = []
 
+        self._generation += 1
+        gen = self._generation
         self.output_dir = create_task_dirs(self.output_base, tool.id, self.task_id)
-        self.ctx = TaskContext(self.task_id, self.output_dir, self._emit, logger, self.cancel_event)
+        self.ctx = TaskContext(
+            self.task_id, self.output_dir,
+            lambda t, p, _g=gen: self._emit(t, p, _gen=_g),
+            logger, self.cancel_event)
         self.ctx._tool = tool
 
         self.state = RUNNING
-        self.thread = threading.Thread(target=self._run, name="task-worker", daemon=True)
+        self.thread = threading.Thread(target=self._run, args=(gen, tool, params, self.ctx), name="task-worker", daemon=True)
         self.thread.start()
         return self.task_id
 
     def cancel(self):
+        """下发取消：只置位信号，工具在检查点自行收尾，引擎判 CANCELLED。
+
+        幂等：重复调用不重复刷日志（界面连点/文件+stdin 双通道都会进来）。
+        返回 True 表示任务在跑且取消已受理。
+        """
         if self.state in (RUNNING, CANCELLING):
+            first = self.state == RUNNING
             self.state = CANCELLING
             self.cancel_event.set()
-            self._emit(MsgType.LOG, {"level": "WARN", "msg": "已下发中止指令，等待在途设备返回…"})
+            if first:
+                msg = "已下发取消指令，等待工具在检查点收尾…"
+                self._emit(MsgType.LOG, {"level": "WARN", "msg": msg})
+                if self.ctx is not None:
+                    self.ctx._write_log("WARN", msg)
             return True
         return False
+
+    def force_cancelled(self, reason=""):
+        """取消宽限到期工具仍未收尾时强行落盘 CANCELLED 终态。
+
+        在途线程无法安全杀掉，只能放弃：先封口（迟到的结果/图表丢弃，
+        统计与 summary 一致），再按当前已完成部分写 summary/result，
+        调用方（bridge/CLI）随后退出进程回收它们。已是终态返回 False。
+        """
+        if self.state in TERMINAL_STATES:
+            return False
+        self.cancel_event.set()
+        self.state = CANCELLING
+        self.forced_cancel = True
+        note = reason or "取消后工具未在宽限内收尾，已按已取消落盘（在途项已放弃）"
+        if note not in self.warnings:
+            self.warnings.append(note)
+        logger.warning(note)
+        self._finalize()
+        return self.state == CANCELLED
 
     def is_running(self):
         return self.state in (RUNNING, CANCELLING)
 
     # —— 消息 ——
-    def _emit(self, type_, payload):
+    def _emit(self, type_, payload, _gen=None):
         """工具侧调用（可能来自多个工作线程），线程安全。未知类型丢弃并告警。"""
         try:
             t = MsgType(type_)
@@ -128,6 +168,14 @@ class TaskEngine:
                             "payload": {"level": "WARN", "msg": "未知消息类型已丢弃：%s" % type_}})
             return
 
+        if _gen is not None and _gen != self._generation:
+            return  # 上一代任务的僵尸线程（强行收尾后迟到），别串进新任务
+        if self._terminal and t in (MsgType.RESULT, MsgType.CHART,
+                                     MsgType.PROGRESS, MsgType.HOSTSCAN,
+                                     MsgType.DONE):
+            # 强行收尾后在途线程迟到的产出：summary 已按封口时统计落盘，
+            # 再收进来界面行数就和 summary 对不上，直接丢弃
+            return
         if t == MsgType.RESULT:
             with self._lock:
                 self.rows.append(list(payload.get("row", [])))
@@ -241,23 +289,33 @@ class TaskEngine:
         self._finalize()
 
     # —— 执行体（Worker 线程）——
-    def _run(self):
+    def _run(self, gen=None, tool=None, params=None, ctx=None):
+        # tool/params/ctx 在 start 时捕获传入：强行收尾后引擎可能已启动
+        # 新任务，僵尸 worker 不能再读 self.tool 等共享字段串任务
+        if gen is None:
+            gen = self._generation
+        tool = tool if tool is not None else self.tool
+        params = params if params is not None else self.params
+        ctx = ctx if ctx is not None else self.ctx
+
+        def emit(t, p):
+            self._emit(t, p, _gen=gen)
+
         try:
-            self._emit(MsgType.LOG, {"level": "INFO", "msg": "任务开始：%s" % self.tool.name})
-            self.tool.run(self.params, self.ctx, self._emit)
+            emit(MsgType.LOG, {"level": "INFO", "msg": "任务开始：%s" % tool.name})
+            tool.run(params, ctx, emit)
         except Exception as exc:
-            status = map_fail_reason(exc)
             from core.errors import ConfigError
+            if gen == self._generation:
+                self._errored = True
             if isinstance(exc, ConfigError):
                 # 参数没配好（如没选目录）：只记一句中文理由，不打 traceback
                 logger.error("任务参数错误：%s", exc)
-                self._errored = True
-                self._emit(MsgType.LOG, {"level": "ERROR",
-                                         "msg": redact_text(str(exc))})
+                emit(MsgType.LOG, {"level": "ERROR",
+                                   "msg": redact_text(str(exc))})
             else:
                 logger.exception("批次级异常")
-                self._errored = True
-                self._emit(MsgType.ERROR, {
+                emit(MsgType.ERROR, {
                     "code": "BATCH_ERROR",
                     "msg": "任务执行失败：%s" % redact_text(str(exc)),
                     "detail": "%s: %s" % (type(exc).__name__, redact_text(str(exc))),
@@ -265,8 +323,9 @@ class TaskEngine:
         finally:
             # worker 已返回（含异常路径）：此刻统计/错误标志才是最终值，
             # 发唯一终态 done。payload 沿用工具 done 的 summary（若有），
-            # 否则用引擎统计。
-            if not self._final_done_sent:
+            # 否则用引擎统计。已被新任务取代的僵尸 worker 不发 done，
+            # 免得把新任务误判终态。
+            if gen == self._generation and not self._final_done_sent:
                 self._final_done_sent = True
                 payload = dict(self._tool_done_payload or
                                {"summary": dict(self.stats)})
@@ -279,13 +338,26 @@ class TaskEngine:
                 self.queue.put({"type": MsgType.DONE, "payload": payload})
 
     def _finalize(self):
-        if self.state in TERMINAL_STATES:
-            return
+        # 终态只落一次：优雅收尾（poll 到 DONE）与强行收尾（取消宽限到期）
+        # 可能竞态，锁内先封口再判状态，summary/result/审计不会写两遍
+        with self._finalize_lock:
+            if self._terminal or self.state in TERMINAL_STATES:
+                return
+            self._terminal = True
+            self._finalize_locked()
+
+    def _finalize_locked(self):
         self._closed.set()
-        total = self.stats["total"]
-        success = self.stats["success"]
-        fail = self.stats["fail"]
-        partial = self.stats.get("partial", 0)
+        with self._lock:
+            # 快照：强行收尾时在途线程还在 emit，落盘口径以封口瞬间为准
+            stats = dict(self.stats)
+            rows = list(self.rows)
+            row_statuses = list(self.row_statuses)
+            fail_reason_count = dict(self.fail_reason_count)
+        total = stats["total"]
+        success = stats["success"]
+        fail = stats["fail"]
+        partial = stats.get("partial", 0)
         cancelled = self.cancel_event.is_set()
 
         if cancelled:
@@ -323,16 +395,18 @@ class TaskEngine:
             "started_at": self._started_at.isoformat(timespec="seconds") if self._started_at else "",
             "finished_at": datetime.now().isoformat(timespec="seconds"),
             "status": self.state,
+            "cancelled": bool(cancelled),
+            "forced_cancel": bool(self.forced_cancel),
             # stats 是「结果行」口径：total=emit 的结果行数，不等于处理
             # 对象数（如 crc_compare 661 台设备只展示 175 行变化接口）。
             # 真实工作量看 tool_summary，字段含义由工具自报。
-            "stats": dict(self.stats),
+            "stats": stats,
             "stats_scope": "结果行统计（total/success/partial/fail/skipped "
                            "按结果行计数）；真实工作量见 tool_summary",
             "tool_summary": dict(self.tool_summary),
             "warnings": list(self.warnings),
             "chart_files": list(self.chart_files),
-            "fail_reason_count": dict(self.fail_reason_count),
+            "fail_reason_count": fail_reason_count,
             "params": params_snapshot,
             # 实际落盘的是 result.json（write_rows）；xlsx 只在用户导出时生成
             "result_file": "result.json",
@@ -341,27 +415,28 @@ class TaskEngine:
         try:
             write_summary(self.output_dir, summary)
             # 结果行也落盘：定时任务是子进程，行不会回到界面
-            write_rows(self.output_dir, self.columns, self.rows,
-                       self.row_statuses)
+            write_rows(self.output_dir, self.columns, rows, row_statuses)
             self._write_audit(summary)
         except Exception as exc:
             self._emit(MsgType.LOG, {"level": "ERROR", "msg": "结果落盘失败：%s" % exc})
         detail = "结果行 成功 %d / 失败 %d / 跳过 %d" % (
-            success, fail, self.stats["skipped"])
+            success, fail, stats["skipped"])
         if self.tool_summary:
             detail += "；工具统计 %s" % ", ".join(
                 "%s=%s" % kv for kv in self.tool_summary.items())
         if self.chart_files:
             detail += "；图表已保存 %d 张（%s）" % (
                 len(self.chart_files), "、".join(self.chart_files))
-        self._emit(MsgType.LOG, {
-            "level": "WARN" if self.warnings else "INFO",
-            "msg": "任务结束：%s（%s）%s" % (
-                self.state, detail,
-                ("；部分完成：" + "；".join(self.warnings))
-                if self.warnings else ""),
-        })
+        end_level = "WARN" if (self.warnings or cancelled) else "INFO"
+        end_msg = "任务结束：%s（%s）%s" % (
+            self.state, detail,
+            ("；部分完成：" + "；".join(self.warnings))
+            if self.warnings else "")
+        self._emit(MsgType.LOG, {"level": end_level, "msg": end_msg})
         if self.ctx is not None:
+            # 终态行也进 run.log/error.log：只发界面消息的话，
+            # 事后翻日志看不到任务是怎么结束的（取消尤其）
+            self.ctx._write_log(end_level, end_msg)
             self.ctx.close()
 
     def _write_audit(self, summary):

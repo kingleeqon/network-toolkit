@@ -1,10 +1,10 @@
 //! 这是 Windows 上那套 egui 界面。
 //! 干活的还是 Python 那层：一启动我就去读清单，点运行就拉个 `--bridge` 子进程出来。
 //! 对账清单里 UI 那部分（U1-U10、U20、U21）都在这了，图表和网段扫描是后来数据化做好才补上的。
-use network_toolkit_ui::bridge::{call_action, load_manifest, run_action, BridgeEvent, BridgeSession};
+use network_toolkit_ui::bridge::{call_action, load_manifest, run_action, BridgeEvent, BridgeSession, CancelOutcome, SchedulerDaemon, CANCEL_GRACE_SECS};
 use network_toolkit_ui::model::{
     clean_param, clean_path, ChartData, ControlInfo, CredItem, DailyConfig, DeepInfo, HostScanPayload,
-    Manifest, ParamSpec, RawMessage, ScheduleEntry, Tool,
+    cmp_cells, status_class, Manifest, ParamSpec, RawMessage, ScheduleEntry, Tool,
 };
 use eframe::egui;
 use serde::Deserialize;
@@ -255,6 +255,7 @@ struct MainApp {
     // 跑着的会话和出来的结果
     session: Option<BridgeSession>,
     running_tool: Option<String>, // 正在跑的是哪个工具，结果/转圈只属于它
+    cancelling: bool,            // 已下发取消、等 Python 确认收尾到 CANCELLED
     stashed_events: Vec<BridgeEvent>, // 切到别的工具时先攒着，回来再回放
     saved_views: HashMap<String, SavedView>, // 每个工具自己的结果视图
     result_cols: Vec<String>,
@@ -265,6 +266,13 @@ struct MainApp {
     smb_enabled: bool,           // SMB 探测开关
     daily_dlg: DailyDialogState,
     schedule_dlg: ScheduleDialogState,
+    // 常驻调度 sidecar：界面开着时到点触发靠它，状态/日志回显到顶栏和总览窗口
+    sched_daemon: Option<SchedulerDaemon>,
+    sched_running: String,       // 正在跑的定时任务文案（空=没在跑）
+    sched_logs: Vec<String>,     // 调度日志（封顶 500 行）
+    sched_duplicate: bool,       // 已有另一实例负责触发，本实例不重启 sidecar
+    sched_restarts: u32,         // 连续重启次数（ready 后清零）
+    sched_restart_at: Option<std::time::Instant>,
     cred_dlg: CredentialDialogState,
     // 结果表那些增强：排序、筛选、导出、历史
     sort_col: Option<usize>,
@@ -336,6 +344,7 @@ impl MainApp {
             dyn_rxs: Vec::new(),
             session: None,
             running_tool: None,
+            cancelling: false,
             stashed_events: Vec::new(),
             saved_views: HashMap::new(),
             result_cols: Vec::new(),
@@ -346,6 +355,12 @@ impl MainApp {
             smb_enabled: false,
             daily_dlg: DailyDialogState::default(),
             schedule_dlg: ScheduleDialogState::default(),
+            sched_daemon: None,
+            sched_running: String::new(),
+            sched_logs: Vec::new(),
+            sched_duplicate: false,
+            sched_restarts: 0,
+            sched_restart_at: None,
             cred_dlg: CredentialDialogState::default(),
             sort_col: None,
             sort_asc: true,
@@ -378,6 +393,9 @@ impl MainApp {
             selftest_done: false,
         };
         app.load_manifest();
+        // 常驻调度：清单能读说明 Python 环境可用，顺手把 sidecar 拉起来，
+        // 界面开着到点就自动跑定时任务（关掉界面随之停止）
+        app.start_scheduler_daemon();
         app
     }
 
@@ -470,9 +488,10 @@ impl MainApp {
                 }
                 self.forms.insert(id.to_string(), m);
             }
-            if t.wip {
-                self.wip_notice = Some(t.name.clone());
-            }
+            // 开发中弹窗绑定当前工具：切到正常工具就清掉，不然弹窗压在别的工具上；
+            // 历史弹窗同理，切工具关掉免得加载错工具的批次。
+            self.wip_notice = if t.wip { Some(t.name.clone()) } else { None };
+            self.history_dlg.open = false;
             // 切工具就把这工具的历史结果列出来（原版 _build_result_files_panel 的时机）
             self.load_result_files(id.to_string(), String::new());
             self.chart_expanded = None;
@@ -556,6 +575,7 @@ impl MainApp {
             Ok(s) => {
                 self.session = Some(s);
                 self.running_tool = Some(id.clone());
+                self.cancelling = false;
                 self.result_rows.clear();
                 self.charts.clear();
                 self.hostscan = HostScanState::default();
@@ -566,6 +586,12 @@ impl MainApp {
                 self.notice.open = false;
                 self.progress = (0, 0, String::new());
                 self.form_collapsed = true; // 运行后自动收起参数，结果区占满
+                // 新一轮不继承旧筛选/排序，不然新结果被旧关键字藏住还以为没跑出来
+                self.filter_text.clear();
+                self.status_filter = StatusFilter::All;
+                self.sort_col = None;
+                self.export_msg.clear();
+                self.chart_expanded = None;
                 self.push_log("INFO", format!("任务开始：{}", tool.name));
             }
             Err(e) => {
@@ -584,8 +610,24 @@ impl MainApp {
             .unwrap_or_else(|| "当前任务".into());
         if let Some(s) = self.session.as_mut() {
             let (level, msg) = match s.cancel() {
-                Ok(_) => ("WARN", format!("已下发取消指令（{}）", name)),
-                Err(e) => ("ERROR", format!("取消失败（{}）：{}", name, e)),
+                Ok(CancelOutcome::Requested) => {
+                    self.cancelling = true;
+                    ("WARN", format!(
+                        "已下发取消指令（{}），等待工具确认收尾；{} 秒未收尾将强制终止，再点一次立即强制停止",
+                        name, CANCEL_GRACE_SECS))
+                }
+                Ok(CancelOutcome::ForceKilled) => {
+                    ("WARN", format!("已强制终止（{}），在途项已放弃", name))
+                }
+                Ok(CancelOutcome::AlreadyExited) => {
+                    ("INFO", format!("任务已结束（{}），无需取消", name))
+                }
+                Err(e) => {
+                    self.cancelling = true;
+                    ("ERROR", format!(
+                        "取消指令下发失败（{}）：{}；{} 秒后将强制终止，再点一次立即强制停止",
+                        name, e, CANCEL_GRACE_SECS))
+                }
             };
             // 日志写回运行工具自己的页，别串到当前看的工具
             if self.selected == tool_id {
@@ -820,9 +862,10 @@ impl MainApp {
     fn save_daily_config(&mut self) {
         let c = &self.daily_dlg.cfg;
         let kv = format!(
-            "devices={};archive_root={};concurrency={};timeout={};skip_collect={};backup_enabled={};backup_root={};daily_time={}",
+            "devices={};archive_root={};concurrency={};timeout={};skip_collect={};backup_enabled={};backup_root={};daily_time={};auto_enabled={}",
             c.devices, c.archive_root, c.concurrency, c.timeout,
-            c.skip_collect, c.backup_enabled, c.backup_root, c.daily_time);
+            c.skip_collect, c.backup_enabled, c.backup_root, c.daily_time,
+            c.auto_enabled);
         let params = vec![("kv".to_string(), kv)];
         match call_action(&self.python, &self.app_dir, "daily_config_set", &params) {
             Ok(_) => self.daily_dlg.msg = "已保存配置".into(),
@@ -835,7 +878,11 @@ impl MainApp {
             Ok(v) => {
                 if let Ok(d) = serde_json::from_value::<network_toolkit_ui::model::ScheduleData>(v) {
                     self.schedule_dlg.entries = d.entries;
-                    self.schedule_dlg.running = d.running;
+                    self.schedule_dlg.running = if self.sched_running.is_empty() {
+                        d.running
+                    } else {
+                        self.sched_running.clone()
+                    };
                     self.schedule_dlg.msg = String::new();
                 }
             }
@@ -844,6 +891,21 @@ impl MainApp {
     }
 
     fn schedule_op(&mut self, op: &str, key: String, at: String, enabled: bool) {
+        if op == "run_now" {
+            // 立即运行必须走常驻调度进程：一次性 bridge-action 进程
+            // 拉起任务后随即退出，会把任务一起带走（假成功）
+            self.schedule_dlg.msg = match self.sched_daemon.as_mut() {
+                Some(d) => match d.run_now(&key) {
+                    Ok(()) => "已发送立即运行，进度见下方调度日志".to_string(),
+                    Err(e) => format!("立即运行发送失败：{}", e),
+                },
+                None if self.sched_duplicate => {
+                    "已有另一个程序实例在负责定时触发，请在那个实例里立即运行".to_string()
+                }
+                None => "常驻调度未启动（Python 环境或清单异常），无法立即运行".to_string(),
+            };
+            return;
+        }
         let action = format!("schedule_{}", op);
         let mut params = vec![("key".to_string(), key.clone())];
         if op == "set" {
@@ -874,6 +936,158 @@ impl MainApp {
             Err(e) => format!("操作失败：{}", e),
         };
         self.schedule_dlg.msg = msg;
+    }
+
+    // ---- 常驻调度 sidecar ----
+
+    /// 自测/CI 模式不拉 sidecar：真机自测打开界面不该触发真实定时任务。
+    /// 现场排查也可设 NTK_DISABLE_SCHEDULER=1 临时关掉。
+    fn scheduler_disabled() -> bool {
+        std::env::var("NTK_UI_SELFTEST_TOOL").is_ok()
+            || matches!(std::env::var("NTK_DISABLE_SCHEDULER").as_deref(),
+                        Ok("1") | Ok("true") | Ok("yes"))
+    }
+
+    fn sched_log(&mut self, line: String) {
+        self.sched_logs.push(line);
+        if self.sched_logs.len() > 500 {
+            self.sched_logs.drain(..self.sched_logs.len() - 500);
+        }
+    }
+
+    fn start_scheduler_daemon(&mut self) {
+        if self.sched_daemon.is_some() || self.sched_duplicate
+            || self.manifest.is_none() || Self::scheduler_disabled() {
+            return;
+        }
+        match SchedulerDaemon::spawn(&self.python, &self.app_dir) {
+            Ok(d) => {
+                self.sched_daemon = Some(d);
+                self.sched_restart_at = None;
+            }
+            Err(e) => {
+                self.sched_log(format!("⚠ {}", e));
+                self.schedule_sched_restart();
+            }
+        }
+    }
+
+    /// sidecar 意外退出后退避重启：5 秒起翻倍、封顶 60 秒，
+    /// 连续失败 10 次就停（Python 环境坏了别无限拉进程刷日志），
+    /// 用户点清单「重试」可重新拉起。duplicate 不走这里。
+    fn schedule_sched_restart(&mut self) {
+        if self.sched_restarts >= 10 {
+            self.sched_restart_at = None;
+            self.sched_log("⚠ 常驻调度多次重启失败，已停止重试；修复 Python 环境后点清单「重试」".into());
+            return;
+        }
+        let secs = (5u64 << self.sched_restarts.min(4)).min(60);
+        self.sched_restarts += 1;
+        self.sched_restart_at = Some(
+            std::time::Instant::now() + std::time::Duration::from_secs(secs));
+    }
+
+    fn sched_status_text(&self) -> String {
+        if self.sched_duplicate {
+            "定时：另一实例负责触发".to_string()
+        } else if self.sched_daemon.is_some() {
+            if self.sched_running.is_empty() {
+                "定时：就绪".to_string()
+            } else {
+                format!("定时运行中：{}", self.sched_running)
+            }
+        } else if Self::scheduler_disabled() {
+            "定时：已禁用".to_string()
+        } else if self.sched_restart_at.is_some() {
+            "定时：已退出，等待重启".to_string()
+        } else {
+            "定时：未启动".to_string()
+        }
+    }
+
+    /// 每帧收 sidecar 事件：日志/状态/运行结束回显，退出则安排重启。
+    fn drain_scheduler(&mut self) {
+        // 到重启时间了就拉起（退避见 schedule_sched_restart）
+        if self.sched_daemon.is_none() && !self.sched_duplicate {
+            if let Some(at) = self.sched_restart_at {
+                if std::time::Instant::now() >= at {
+                    self.sched_restart_at = None;
+                    self.start_scheduler_daemon();
+                }
+            }
+        }
+        let events = match self.sched_daemon.as_ref() {
+            Some(d) => d.try_recv(),
+            None => return,
+        };
+        let mut exited: Option<i32> = None;
+        let mut reload_list = false;
+        for ev in events {
+            match ev {
+                BridgeEvent::Message(m) if m.msg_type == "scheduler" => {
+                    let p = &m.payload;
+                    let text = |k: &str| p.get(k).and_then(|v| v.as_str())
+                        .unwrap_or("").to_string();
+                    match text("event").as_str() {
+                        "ready" => {
+                            self.sched_restarts = 0;
+                            self.sched_running = text("running");
+                            self.sched_log("常驻调度已启动：应用开着时到点自动执行定时任务".into());
+                        }
+                        "duplicate" => {
+                            self.sched_duplicate = true;
+                            self.sched_log(format!("⚠ {}", text("message")));
+                        }
+                        "log" => self.sched_log(text("line")),
+                        "status" => self.sched_running = text("running"),
+                        "run_now_result" => {
+                            self.schedule_dlg.msg = text("message");
+                            self.sched_log(text("message"));
+                        }
+                        "run_done" => {
+                            let code = p.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+                            let out = text("output_dir");
+                            self.sched_log(format!(
+                                "定时任务 {} 结束（退出码 {}）{}",
+                                text("key"), code,
+                                if out.is_empty() { String::new() }
+                                else { format!("，结果目录：{}", out) }));
+                            reload_list = self.schedule_dlg.open;
+                        }
+                        _ => {}
+                    }
+                }
+                BridgeEvent::Exited(code) => exited = Some(code),
+                BridgeEvent::Stderr(tail) => {
+                    for line in tail.lines().filter(|l| !l.trim().is_empty()) {
+                        self.sched_log(format!("[调度进程] {}", line));
+                    }
+                }
+                BridgeEvent::BadLine(line) => {
+                    self.sched_log(format!("⚠ 调度协议坏行：{}", line));
+                }
+                BridgeEvent::IoError(e) => {
+                    self.sched_log(format!("⚠ 调度进程输出读取失败：{}", e));
+                }
+                _ => {}
+            }
+        }
+        if let Some(code) = exited {
+            self.sched_daemon = None;
+            self.sched_running.clear();
+            if self.sched_duplicate || code == 3 {
+                // 退出码 3 = 已有另一实例负责触发（duplicate 事件的兜底）
+                self.sched_duplicate = true;
+                // 另一实例在负责是正常状态，不重启、不刷屏
+                self.sched_log("本实例不负责定时触发（另一实例运行中）".into());
+            } else {
+                self.sched_log(format!("⚠ 常驻调度进程已退出（退出码 {}），将自动重启", code));
+                self.schedule_sched_restart();
+            }
+        }
+        if reload_list {
+            self.load_schedule();
+        }
     }
 
     fn load_credentials(&mut self) {
@@ -971,6 +1185,42 @@ impl MainApp {
         }
     }
 
+/// 当前筛选/排序后的可见行索引，渲染和导出共用同一口径。
+    fn visible_indices(&self) -> Vec<usize> {
+        let cols = if self.result_cols.is_empty() {
+            (1..=self.result_rows.first().map(|r| r.len()).unwrap_or(1)).map(|i| format!("列{}", i)).collect::<Vec<_>>()
+        } else { self.result_cols.clone() };
+        let filter_lc = self.filter_text.trim().to_lowercase();
+        let mut view: Vec<usize> = if filter_lc.is_empty() {
+            (0..self.result_rows.len()).collect()
+        } else {
+            self.result_rows.iter().enumerate()
+                .filter(|(_, r)| r.iter().any(|c| c.to_lowercase().contains(&filter_lc)))
+                .map(|(i, _)| i).collect()
+        };
+        if self.status_filter != StatusFilter::All {
+            if let Some(si) = cols.iter().position(|c| c == "状态") {
+                view.retain(|&ri| {
+                    let st = self.result_rows[ri].get(si).map(|x| x.as_str()).unwrap_or("");
+                    match self.status_filter {
+                        StatusFilter::Success => status_class(st) == Some(true),
+                        StatusFilter::Fail => status_class(st) == Some(false),
+                        StatusFilter::All => true,
+                    }
+                });
+            }
+        }
+        if let Some(ci) = self.sort_col {
+            view.sort_by(|&a, &b| {
+                let av = self.result_rows[a].get(ci).map(|x| x.as_str()).unwrap_or("");
+                let bv = self.result_rows[b].get(ci).map(|x| x.as_str()).unwrap_or("");
+                let ord = cmp_cells(av, bv);
+                if self.sort_asc { ord } else { ord.reverse() }
+            });
+        }
+        view
+    }
+
     fn export_current_result(&mut self) {
         if self.result_rows.is_empty() {
             self.export_msg = "无结果可导出".into();
@@ -987,15 +1237,19 @@ impl MainApp {
             p = format!("{}.{}", p, want_ext);
             self.export_path = p.clone();
         }
+        // 导出当前筛选/排序后看到的行（与 Python 版一致）：以前导全量原始行，
+        // 筛出失败清单导出却拿到全部，现场容易发错。
+        let visible = self.visible_indices();
+        let export_rows: Vec<&Vec<String>> = visible.iter().map(|&i| &self.result_rows[i]).collect();
         let cols = self.result_cols.join("|");
-        let rows_json = serde_json::to_string(&self.result_rows).unwrap_or_else(|_| "[]".into());
+        let rows_json = serde_json::to_string(&export_rows).unwrap_or_else(|_| "[]".into());
         let params = vec![
             ("path".to_string(), p.clone()),
             ("columns".to_string(), cols),
             ("rows".to_string(), rows_json),
         ];
         self.export_msg = match call_action(&self.python, &self.app_dir, "export_result", &params) {
-            Ok(v) => format!("已导出：{}", v.get("path").and_then(|x| x.as_str()).unwrap_or("")),
+            Ok(v) => format!("已导出 {} 行：{}", export_rows.len(), v.get("path").and_then(|x| x.as_str()).unwrap_or("")),
             Err(e) => format!("导出失败：{}", e),
         };
     }
@@ -1274,18 +1528,31 @@ impl MainApp {
                     } else if let Some(d) = m.as_done() {
                         // done 的 summary 比 control 的 stats 全，我留着给汇总页和 KPI 兜底
                         self.done_summary = Some(d.summary);
+                    } else if m.is_control()
+                        && m.as_control().map(|c| c.event == "cancelling").unwrap_or(false) {
+                        // Python 已受理取消的确认：状态切「取消中」等 CANCELLED
+                        // 终态，不覆盖汇总、不切页
+                        self.cancelling = true;
+                        self.push_log("WARN",
+                            "工具已确认取消，正在收尾（已完成部分会落盘）…".into());
                     } else if m.is_control() {
                         self.control = m.as_control();
+                        self.cancelling = false;
                         // 先把要用的字段 clone 出来，松开 self.control 的借用，
                         // 不然下面 push_log（&mut self）会跟这个借用打架
                         let (state, exit, out_dir) = self.control.as_ref()
                             .map(|c| (c.state.clone(), c.exit_code, c.output_dir.clone()))
                             .unwrap_or_default();
-                        self.push_log(
-                            "INFO",
-                            format!("任务结束：state={} exit={} 耗时统计 {:?}", state, exit,
-                                self.control.as_ref().map(|c| &c.stats)),
-                        );
+                        if state == "CANCELLED" {
+                            self.push_log("WARN", format!(
+                                "任务已取消：已完成部分已落盘（退出码 {}）", exit));
+                        } else {
+                            self.push_log(
+                                "INFO",
+                                format!("任务结束：state={} exit={} 耗时统计 {:?}", state, exit,
+                                    self.control.as_ref().map(|c| &c.stats)),
+                            );
+                        }
                         // 失败了但没收到 error 消息（比如引擎直接 FAILED），也要让用户看见。
                         // 光说"看日志"等于让人自己翻，我把最后一条 ERROR 日志原文放弹窗里。
                         if state == "FAILED" && !self.notice.open {
@@ -1319,9 +1586,14 @@ impl MainApp {
                 BridgeEvent::Stderr(text) => { self.last_stderr = Some(text); }
                 BridgeEvent::Exited(code) => {
                     self.push_log("INFO", format!("子进程退出码：{}", code));
+                    // 取消终态退出码 3 / 强杀后退出都不是 Python 崩溃，
+                    // 别把 stderr 尾巴当异常弹窗吓用户
+                    let was_cancelling = self.cancelling
+                        || self.control.as_ref().map(|c| c.state == "CANCELLED").unwrap_or(false);
+                    self.cancelling = false;
                     // 非 0 退出就把 Python 的异常尾巴翻出来。以前 stderr 直接进 null，
                     // Windows 上缺依赖/编码炸只表现成"跑完了，一行结果都没有"。
-                    if code != 0 {
+                    if code != 0 && !was_cancelling {
                         if let Some(txt) = self.last_stderr.take() {
                             let tail = stderr_error_tail(&txt);
                             if !tail.is_empty() {
@@ -1433,9 +1705,15 @@ impl eframe::App for MainApp {
         self.drain_preview();
         self.drain_result_files();
         self.drain_selfcheck();
+        self.drain_scheduler();
+        if self.sched_daemon.is_some() || self.sched_restart_at.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
 
         // ===== 先把数据备好：闭包里要读的我都 clone 成局部的，闭包里就不攥着 &self 了 =====
         let python_label = self.python.clone();
+        let sched_label = self.sched_status_text();
+        let sched_active = !self.sched_running.is_empty();
         let dark = self.dark;
         let running = self.running();
         let running_here = running && self.selected.is_some() && self.selected == self.running_tool;
@@ -1568,6 +1846,14 @@ impl eframe::App for MainApp {
                 }
                 ui.separator();
                 ui.label(egui::RichText::new(format!("Python: {}", python_label)).small().weak());
+                ui.separator();
+                // 常驻调度状态：就绪/运行中/另一实例负责，一眼能确认到点会不会跑
+                if sched_active {
+                    ui.colored_label(crate::theme::WARN,
+                        egui::RichText::new(&sched_label).small());
+                } else {
+                    ui.label(egui::RichText::new(&sched_label).small().weak());
+                }
 
                 // 状态靠右放：纯文字加一个小圆点，不套胶囊底
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1721,7 +2007,8 @@ impl eframe::App for MainApp {
 
             ui.horizontal(|ui| {
                 if crate::icons::icon_button_ex(ui, crate::icons::Icon::Play, "运行", true) { want_run = true; }
-                if crate::icons::icon_button(ui, crate::icons::Icon::Stop, "取消") { want_cancel = true; }
+                let cancel_label = if self.cancelling { "强制停止" } else { "取消" };
+                if crate::icons::icon_button(ui, crate::icons::Icon::Stop, cancel_label) { want_cancel = true; }
                 ui.separator();
                 if t.show_kpi {
                     let (cur, total, _) = self_progress(&self.progress);
@@ -1774,45 +2061,7 @@ impl eframe::App for MainApp {
             } else { self.result_cols.clone() };
             // 筛选和排序（U6）我只在内存里动展示，原始数据不碰，导出也用原始行
             let filter_lc = self.filter_text.trim().to_lowercase();
-            let mut view_rows: Vec<Vec<String>> = if filter_lc.is_empty() {
-                self.result_rows.clone()
-            } else {
-                self.result_rows.iter()
-                    .filter(|r| r.iter().any(|c| c.to_lowercase().contains(&filter_lc)))
-                    .cloned().collect()
-            };
-            // 状态分段筛选（全部/成功/失败），对齐原 result_view.FILTERS。
-            // 状态列我按列名"状态"找，找不到就不筛（有些工具结果表没这列）。
-            if self.status_filter != StatusFilter::All {
-                if let Some(si) = cols.iter().position(|c| c == "状态") {
-                    view_rows.retain(|r| {
-                        let s = r.get(si).map(|x| x.as_str()).unwrap_or("");
-                        // 各工具状态词不统一：网段扫描是存活/离线，别的工具是成功/失败，
-                        // 以前只认"成功"，存活主机点成功筛选全被筛掉。
-                        let ok = (s.contains("成功") || s.contains("存活") || s.contains("在线") || s == "OK")
-                            && !s.contains("失败") && !s.contains("离线");
-                        let bad = s.contains("失败") || s.contains("离线") || s.contains("超时")
-                            || s.contains("错误") || s.contains("FAIL");
-                        match self.status_filter {
-                            StatusFilter::Success => ok,
-                            StatusFilter::Fail => bad,
-                            StatusFilter::All => true,
-                        }
-                    });
-                }
-            }
-            if let Some(ci) = self.sort_col {
-                view_rows.sort_by(|a, b| {
-                    let av = a.get(ci).map(|s| s.as_str()).unwrap_or("");
-                    let bv = b.get(ci).map(|s| s.as_str()).unwrap_or("");
-                    // 数值列我就按数字比大小，别的列按字符串比
-                    let ord = match (av.parse::<f64>(), bv.parse::<f64>()) {
-                        (Ok(x), Ok(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
-                        _ => av.cmp(bv),
-                    };
-                    if self.sort_asc { ord } else { ord.reverse() }
-                });
-            }
+            let view_rows = self.visible_indices();
             let logs = &self.logs;
             let ctrl = &self.control;
             let charts = &self.charts;
@@ -1831,7 +2080,7 @@ impl eframe::App for MainApp {
             let cur_tool = self.selected.clone().unwrap_or_default();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 match active.as_str() {
-                    "result" => render_result_panel(ui, &cols, &view_rows, sort_col, sort_asc,
+                    "result" => render_result_panel(ui, &cols, &self.result_rows, &view_rows, sort_col, sort_asc,
                         filter, status_filter, exp_path, exp_msg, &mut want_sort,
                         &mut want_export_kind, &mut want_history, &mut want_open_dir,
                         ui_scale, total_rows, running_here, &cur_tool),
@@ -1850,7 +2099,8 @@ impl eframe::App for MainApp {
         let mut want_save_cred = false;
         let mut want_del_cred: Option<String> = None;
         render_daily_window(ctx, &mut self.daily_dlg, &mut want_save_daily);
-        render_schedule_window(ctx, &mut self.schedule_dlg, &mut sched_op);
+        render_schedule_window(ctx, &mut self.schedule_dlg, &mut sched_op,
+                               &sched_label, &self.sched_logs);
         render_credential_window(ctx, &mut self.cred_dlg, &mut want_save_cred, &mut want_del_cred);
         let mut want_load_history: Option<String> = None;
         render_history_window(ctx, &mut self.history_dlg, &mut want_load_history);
@@ -1917,7 +2167,13 @@ impl eframe::App for MainApp {
             self.fullscreen = !self.fullscreen;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
         }
-        if want_retry { self.load_manifest(); }
+        if want_retry {
+            self.load_manifest();
+            self.sched_duplicate = false;
+            self.sched_restarts = 0;
+            self.sched_restart_at = None;
+            self.start_scheduler_daemon();
+        }
         if want_open_daily { self.daily_dlg.open = true; self.load_daily_config(); }
         if want_open_schedule { self.schedule_dlg.open = true; self.load_schedule(); }
         if want_open_cred { self.cred_dlg.open = true; self.load_credentials(); }
@@ -2196,24 +2452,45 @@ fn render_logs(
         ui.label(egui::RichText::new("暂无日志").weak());
         return;
     }
-    // 外层已经套了一层竖向滚动，这里不再嵌套
-    for (level, msg) in logs {
-        let color = match level.as_str() {
-            "ERROR" => crate::theme::ERR,
-            "WARN" => crate::theme::WARN,
-            _ => crate::theme::INFO,
-        };
-        ui.horizontal(|ui| {
-            ui.colored_label(color, format!("[{}]", level));
-            ui.label(msg);
+    // 日志最多攒 5000 行，全画出来每帧都卡：虚拟滚动只画可见行，
+    // 超长行截断、悬浮看全文，导出日志仍是完整内容。
+    egui::ScrollArea::vertical().auto_shrink([false, false])
+        .max_height(ui.available_height().max(240.0))
+        .show_rows(ui, 20.0, logs.len(), |ui, range| {
+            for i in range {
+                let (level, msg) = &logs[i];
+                let color = match level.as_str() {
+                    "ERROR" => crate::theme::ERR,
+                    "WARN" => crate::theme::WARN,
+                    _ => crate::theme::INFO,
+                };
+                ui.horizontal(|ui| {
+                    ui.colored_label(color, format!("[{}]", level));
+                    let resp = ui.add(egui::Label::new(msg.as_str()).truncate(true));
+                    if msg.chars().count() > 120 {
+                        resp.on_hover_text(msg.as_str());
+                    }
+                });
+            }
         });
+}
+
+/// 终态中文文案（汇总页）：原始枚举保留在括号里便于对账 summary.json。
+fn state_label(state: &str) -> String {
+    match state {
+        "SUCCEEDED" => "成功（SUCCEEDED）".into(),
+        "PARTIAL" => "部分完成（PARTIAL）".into(),
+        "FAILED" => "失败（FAILED）".into(),
+        "CANCELLED" => "已取消（CANCELLED）".into(),
+        "CANCELLING" => "取消中（CANCELLING）".into(),
+        other => other.to_string(),
     }
 }
 
 fn render_summary(ui: &mut egui::Ui, ctrl: &Option<ControlInfo>) {
     if let Some(c) = ctrl {
         ui.label(format!("任务 ID：{}", c.task_id));
-        ui.label(format!("状态：{}", c.state));
+        ui.label(format!("状态：{}", state_label(&c.state)));
         ui.label(format!("退出码：{}", c.exit_code));
         ui.label(format!("输出目录：{}", c.output_dir));
         ui.separator();
@@ -2809,6 +3086,8 @@ fn render_daily_window(ctx: &egui::Context, st: &mut DailyDialogState, want_save
                 ui.label("备份配置"); ui.checkbox(&mut st.cfg.backup_enabled, ""); ui.end_row();
                 ui.label("备份目录"); ui.text_edit_singleline(&mut st.cfg.backup_root); ui.end_row();
             });
+            ui.checkbox(&mut st.cfg.auto_enabled,
+                        "应用开着时每天自动执行（到「每日时间」触发，关掉应用不执行）");
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button("保存配置").clicked() { *want_save = true; }
@@ -2823,13 +3102,18 @@ fn render_schedule_window(
     ctx: &egui::Context,
     st: &mut ScheduleDialogState,
     op_out: &mut Option<(String, String, String, bool)>,
+    daemon_status: &str,
+    daemon_logs: &[String],
 ) {
     if !st.open { return; }
     egui::Window::new("定时任务总览")
         .open(&mut st.open)
         .resizable(true)
-        .default_size(egui::Vec2::new(680.0, 440.0))
+        .default_size(egui::Vec2::new(680.0, 560.0))
         .show(ctx, |ui| {
+            ui.label(egui::RichText::new(format!(
+                "{}（应用保持打开，到点自动执行；关闭应用后不执行）",
+                daemon_status)).small());
             if !st.running.is_empty() {
                 ui.colored_label(crate::theme::WARN, &st.running);
             }
@@ -2842,7 +3126,8 @@ fn render_schedule_window(
                     for e in st.entries.iter() {
                         ui.label(&e.title);
                         ui.label(&e.at);
-                        ui.label(if e.enabled { "启用" } else { "停用" });
+                        ui.label(if !e.status.is_empty() { e.status.as_str() }
+                                 else if e.enabled { "启用" } else { "停用" });
                         ui.label(&e.next_run);
                         ui.horizontal(|ui| {
                             // 启用/停用走 set：顺带把当前表单参数同步进快照（F7）
@@ -2868,6 +3153,20 @@ fn render_schedule_window(
                 if !st.msg.is_empty() { ui.label(&st.msg); }
             });
             ui.label(egui::RichText::new("状态详情（最近执行/下次时间）来自 Python 调度器").small().weak());
+            ui.separator();
+            ui.strong("调度日志");
+            egui::ScrollArea::vertical()
+                .id_source("sched_daemon_logs")
+                .max_height(140.0)
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    if daemon_logs.is_empty() {
+                        ui.label(egui::RichText::new("暂无日志").small().weak());
+                    }
+                    for line in daemon_logs.iter().rev().take(200).collect::<Vec<_>>().iter().rev() {
+                        ui.label(egui::RichText::new(line.as_str()).small().monospace());
+                    }
+                });
         });
 }
 
@@ -2944,7 +3243,8 @@ fn render_credential_window(
 fn render_result_panel(
     ui: &mut egui::Ui,
     cols: &[String],
-    rows: &[Vec<String>],
+    all_rows: &[Vec<String>],
+    view: &[usize],
     sort_col: Option<usize>,
     sort_asc: bool,
     filter: &mut String,
@@ -2983,14 +3283,14 @@ fn render_result_panel(
         if crate::icons::icon_button(ui, crate::icons::Icon::Folder, "历史结果") { *want_history = true; }
         if crate::icons::icon_button(ui, crate::icons::Icon::Folder, "打开结果目录") { *want_open_dir = true; }
         ui.separator();
-        ui.label(egui::RichText::new(format!("共 {} 行（显示 {}）· 字号 {:.0}%", total_rows, rows.len(), ui_scale * 100.0)).small().weak());
+        ui.label(egui::RichText::new(format!("共 {} 行（显示 {}）· 字号 {:.0}%", total_rows, view.len(), ui_scale * 100.0)).small().weak());
     });
     if !exp_msg.is_empty() {
         ui.label(egui::RichText::new(exp_msg).small().weak());
     }
     ui.separator();
 
-    if rows.is_empty() {
+    if view.is_empty() {
         // 跑着的时候空表最容易被当成"卡死了"：给个明确的等待态，
         // 说明结果是一条条出来的，不是攒到最后才显示。
         if running {
@@ -3013,35 +3313,73 @@ fn render_result_panel(
         }
         return;
     }
-    egui::Grid::new("result_grid").striped(true).num_columns(cols.len().max(1)).show(ui, |ui| {
+    // 列宽按表头和前 200 行采样估算并固定：虚拟滚动时只画可见行，
+    // 列宽若跟着可见行变，滚动时整表会左右跳。超长单元格截断显示，
+    // 悬浮看全文，导出仍是完整数据。
+    let ncol = cols.len().max(1);
+    let mut col_w: Vec<f32> = cols.iter().map(|c| est_text_w(c) + 28.0).collect();
+    col_w.resize(ncol, 90.0);
+    for &ri in view.iter().take(200) {
+        if let Some(row) = all_rows.get(ri) {
+            for (ci, cell) in row.iter().enumerate().take(ncol) {
+                col_w[ci] = col_w[ci].max((est_text_w(cell) + 16.0).min(320.0));
+            }
+        }
+    }
+    let row_h = 24.0_f32;
+    // 表头固定在滚动区外，点表头排序
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
         for (i, c) in cols.iter().enumerate() {
             let marker = if sort_col == Some(i) { if sort_asc { " ▲" } else { " ▼" } } else { "" };
-            let active = sort_col == Some(i);
-            let color = if active {
+            let color = if sort_col == Some(i) {
                 crate::theme::accent(ui.visuals().dark_mode)
             } else {
                 ui.visuals().text_color()
             };
             let rt = egui::RichText::new(format!("{}{}", c, marker)).strong().color(color);
-            if ui.add(egui::Button::new(rt).frame(false)).clicked() {
+            let btn = egui::Button::new(rt).frame(false);
+            if ui.add_sized([col_w[i], row_h], btn).clicked() {
                 *want_sort = Some(i);
             }
         }
-        ui.end_row();
-        for row in rows {
-            for col in 0..cols.len().max(1) {
-                let text = row.get(col).cloned().unwrap_or_default();
-                if text.contains("失败") || text.contains("离线") || text.contains("超时") || text.contains("FAIL") {
-                    ui.colored_label(crate::theme::ERR, text);
-                } else if text.contains("成功") || text.contains("存活") || text == "OK" {
-                    ui.colored_label(crate::theme::OK, text);
-                } else {
-                    ui.label(text);
-                }
-            }
-            ui.end_row();
-        }
     });
+    ui.separator();
+    // 虚拟化滚动：5000 行也只渲染屏幕里那几十行，滚动不卡。
+    egui::ScrollArea::both().auto_shrink([false, false])
+        .max_height((ui.available_height()).max(240.0))
+        .show_rows(ui, row_h, view.len(), |ui, range| {
+            for vi in range {
+                let row = &all_rows[view[vi]];
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for col in 0..ncol {
+                        let text = row.get(col).map(|x| x.as_str()).unwrap_or("");
+                        let color = if text.contains("部分成功") {
+                            Some(crate::theme::WARN)
+                        } else {
+                            match status_class(text) {
+                                Some(true) => Some(crate::theme::OK),
+                                Some(false) => Some(crate::theme::ERR),
+                                None => None,
+                            }
+                        };
+                        let mut rt = egui::RichText::new(text);
+                        if let Some(c) = color { rt = rt.color(c); }
+                        let label = egui::Label::new(rt).truncate(true);
+                        let resp = ui.add_sized([col_w[col], row_h], label);
+                        if est_text_w(text) + 16.0 > col_w[col] {
+                            resp.on_hover_text(text);
+                        }
+                    }
+                });
+            }
+        });
+}
+
+/// 估算文本显示宽度：中文/全角按 12.5px，ASCII 按 7px，够列宽估算用。
+fn est_text_w(s: &str) -> f32 {
+    s.chars().map(|c| if (c as u32) > 0x2E7F { 12.5 } else { 7.0 }).sum()
 }
 
 /// 历史结果窗口：我列出以前那些批次，点一下就加载进来盖掉当前结果表。

@@ -17,7 +17,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from core.exit_codes import CLI_FAILED, CLI_OK, CLI_PARTIAL
+from core.exit_codes import CLI_CANCELLED, CLI_FAILED, CLI_OK, CLI_PARTIAL
 from core.message import MsgType
 
 BASE_DIR = Path(__file__).parent
@@ -306,6 +306,25 @@ def _task_timeout_from_env():
     return value if value > 0 else None
 
 
+def _cancel_grace_from_env():
+    """取消优雅收尾宽限（秒）。
+
+    Rust 经 NTK_CANCEL_GRACE_SECS 告知它的强杀截止（默认 60 秒）；
+    我必须在它动手前先强行落盘 CANCELLED，所以取 min(45, 截止-5)，
+    下限 1 秒。未设置/非法时默认 45 秒。
+    """
+    raw = os.environ.get("NTK_CANCEL_GRACE_SECS", "").strip()
+    if not raw:
+        return 45.0
+    try:
+        kill_after = float(raw)
+    except ValueError:
+        return 45.0
+    if kill_after <= 0:
+        return 45.0
+    return min(45.0, max(1.0, kill_after - 5.0))
+
+
 def run_cli(tool_id, params):
     """无界面运行指定工具，返回退出码。params 为 dict。"""
     from core.registry import Registry
@@ -335,17 +354,33 @@ def run_cli(tool_id, params):
     timeout = _task_timeout_from_env()
     deadline = (time.time() + timeout) if timeout else None
     grace_deadline = None
-    while engine.state in ("RUNNING", "CANCELLING"):
-        engine.poll(lambda msg: _print_msg(msg))
-        now = time.time()
-        if deadline is not None and grace_deadline is None and now >= deadline:
-            print("任务超时（%s 秒），下发取消并等待收尾…" % timeout)
-            engine.cancel()
-            grace_deadline = now + 60
-        if grace_deadline is not None and now >= grace_deadline:
-            print("取消后 60 秒仍未收尾，放弃等待")
-            break
-        time.sleep(0.05)
+    try:
+        while engine.state in ("RUNNING", "CANCELLING"):
+            engine.poll(lambda msg: _print_msg(msg))
+            now = time.time()
+            if deadline is not None and grace_deadline is None and now >= deadline:
+                print("任务超时（%s 秒），下发取消并等待收尾…" % timeout)
+                engine.cancel()
+                grace_deadline = now + 45
+            if grace_deadline is not None and now >= grace_deadline:
+                print("取消后 45 秒仍未收尾，强行按已取消落盘")
+                engine.force_cancelled()
+                break
+            time.sleep(0.05)
+    except KeyboardInterrupt:
+        # Ctrl-C 不直接掐进程：先优雅取消等工具收尾落盘，宽限到期强行收尾
+        print("\n收到 Ctrl-C，下发取消并等待收尾（再按一次强制退出）…")
+        engine.cancel()
+        grace_deadline = time.time() + 45
+        try:
+            while engine.state in ("RUNNING", "CANCELLING"):
+                engine.poll(lambda msg: _print_msg(msg))
+                if time.time() >= grace_deadline:
+                    engine.force_cancelled()
+                    break
+                time.sleep(0.05)
+        except KeyboardInterrupt:
+            engine.force_cancelled("用户二次 Ctrl-C 强行结束，已按已取消落盘")
     for _ in range(10000):  # 收尾排空，别丢最后的消息
         if engine.poll(lambda msg: _print_msg(msg)) == 0:
             break
@@ -364,19 +399,24 @@ def run_cli(tool_id, params):
     if engine.output_dir:
         print("结果目录：%s" % engine.output_dir)
     # 退出码语义（core/exit_codes.py）：0=全部成功 2=部分成功（跑完但有失败项）
-    # 1=失败/异常。定时任务据此区分「正常完成」「带错完成」「没跑成」
+    # 3=已取消 1=失败/异常。定时任务据此区分「正常完成」「带错完成」「没跑成」
     if engine.state == "SUCCEEDED":
         return CLI_OK
     if engine.state == "PARTIAL":
         return CLI_PARTIAL
+    if engine.state == "CANCELLED":
+        return CLI_CANCELLED
     return CLI_FAILED
 
 
 def run_bridge(tool_id, params):
     """Rust 把我当子进程调起来跑工具，靠的就是这个 JSON 消息流。
 
-    stdout 我只写协议行（业务消息 + 最后一条控制消息），日志全甩到 stderr 去。
-    想中途喊停就往 stdin 写 {"cmd":"cancel"}。退出码我跟 --cli 保持一模一样。
+    stdout 我只写协议行（业务消息 + 控制消息），日志全甩到 stderr 去。
+    取消走取消文件：Rust 经 NTK_CANCEL_FILE 给唯一路径，点取消就建文件，
+    我轮询受理后回 event=cancelling 确认，工具优雅收尾后终态 CANCELLED
+    （退出码 3）。stdin {"cmd":"cancel"} 仍兼容，但 Rust 必须在参数写完
+    后关 stdin（管道保持打开会卡 pandas import），故文件是主通道。
     """
     from core.registry import Registry
     from core.task_engine import TaskEngine
@@ -404,8 +444,22 @@ def run_bridge(tool_id, params):
     engine = TaskEngine(output_base=str(BASE_DIR / "output"),
                         app_version=APP_VERSION, operator="bridge")
     engine.start(tool, params)
-    runner = BridgeRunner(engine, out=sys.stdout, cancel_fd=sys.stdin)
-    return runner.run(timeout=_task_timeout_from_env())
+    runner = BridgeRunner(
+        engine, out=sys.stdout, cancel_fd=sys.stdin,
+        cancel_file=os.environ.get("NTK_CANCEL_FILE") or None)
+    code = runner.run(timeout=_task_timeout_from_env(),
+                      cancel_grace=_cancel_grace_from_env())
+    # bridge 是单任务子进程，终态与 summary 已落盘。取消后被放弃的在途
+    # 线程（run_parallel 的 executor 线程非 daemon）会在解释器退出时被
+    # atexit join 卡住，界面迟迟收不到进程退出、以为还在跑；刷完协议流
+    # 直接 _exit 回收，语义就是「在途项已放弃」。
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        logging.shutdown()
+    except Exception:
+        pass
+    os._exit(code)
 
 
 _MANAGE_ACTIONS = {
@@ -459,8 +513,10 @@ def run_bridge_action(action, params):
             info = hs.deep_scan(
                 ip,
                 ttl=int(params.get("ttl", 255) or 255),
-                do_smb=bool(params.get("smb", False)),
-                do_ports=bool(params.get("do_ports", True)),
+                # Rust 侧参数全是字符串，"false" 不能用 bool() 解析（bool("false") 为 True，
+                # 用户关了 SMB 探测还会去探 445）
+                do_smb=str(params.get("smb", "")).strip().lower() in ("1", "true", "yes", "on"),
+                do_ports=str(params.get("do_ports", "true")).strip().lower() not in ("0", "false", "no", "off", ""),
             )
         except Exception as exc:
             info = {"ip": ip, "error": "深度扫描失败：%s" % exc}
@@ -475,6 +531,23 @@ def run_bridge_action(action, params):
     print(encode_line({"type": "__control__", "payload": {
         "event": "error", "msg": "未知 bridge-action：%s" % action}}), flush=True)
     return CLI_FAILED
+
+
+def run_scheduler_daemon():
+    """常驻调度 sidecar 入口（Rust 界面拉起，界面关掉 stdin 关闭即退出）。
+
+    检查间隔默认 30 秒；NTK_SCHEDULER_INTERVAL 可调（真机验证时设小
+    一点不用干等），钳在 1~3600 秒，写错就用默认值。
+    """
+    from core.scheduler_daemon import run_scheduler_daemon as _run
+    interval = None
+    raw = os.environ.get("NTK_SCHEDULER_INTERVAL", "").strip()
+    if raw:
+        try:
+            interval = min(3600.0, max(1.0, float(raw)))
+        except ValueError:
+            interval = None
+    return _run(check_interval=interval)
 
 
 def _parse_cli_params(args):
@@ -529,6 +602,9 @@ def main():
     parser.add_argument("--bridge", metavar="TOOL_ID", help="桥接模式：stdout 输出 JSON 消息流（供 Rust UI）")
     parser.add_argument("--list-tools-json", action="store_true", help="以 JSON 输出工具清单（供 Rust UI）")
     parser.add_argument("--bridge-action", metavar="ACTION", help="一次性桥接命令（供 Rust UI）：deep_scan")
+    parser.add_argument("--scheduler-daemon", action="store_true",
+                        help="常驻调度 sidecar（供 Rust UI）：界面开着时到点自动跑定时任务，"
+                             "stdin/stdout 走 JSON 行协议")
     parser.add_argument("--params-stdin", action="store_true",
                         help="参数从 stdin 首行 JSON 读取（敏感参数不进命令行）")
     parser.add_argument("cli_args", nargs="*", help="--cli / --bridge / --bridge-action 参数，格式 key=value")
@@ -537,11 +613,12 @@ def main():
     # 统一在入口配日志：GUI 路径原先没有文件 handler，双击启动时日志全丢；
     # --cli 子进程走 cli_mode，不再和主程序抢 logs/app.log（跨天轮转冲突）
     if (args.cli or args.bridge or args.list_tools_json or args.bridge_action
-            or args.list_tools or args.selftest):
+            or args.scheduler_daemon or args.list_tools or args.selftest):
         # 所有无界面模式一律 UTF-8：--list-tools/--selftest 漏摁时，
         # 非中文代码页（cp1252）控制台打印中文直接 UnicodeEncodeError 崩掉
         _force_utf8_stdout()
-    _setup_logging(cli_mode=bool(args.cli or args.bridge or args.list_tools_json or args.bridge_action))
+    _setup_logging(cli_mode=bool(args.cli or args.bridge or args.list_tools_json
+                                 or args.bridge_action or args.scheduler_daemon))
 
     if args.list_tools:
         return list_tools()
@@ -562,6 +639,8 @@ def main():
         return run_bridge(args.bridge, _params())
     if args.bridge_action:
         return run_bridge_action(args.bridge_action, _params())
+    if args.scheduler_daemon:
+        return run_scheduler_daemon()
 
     return _launch_gui()
 

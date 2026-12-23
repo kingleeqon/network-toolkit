@@ -190,7 +190,9 @@ class MainWindow(object):
         # 工作线程不能碰 Tk，root.after 跨线程调用会死锁
         self._sched_q = queue.Queue()
         self.root.after(200, self._drain_sched_events)
-        self.scheduler.start()
+        # 单实例：已有另一界面在负责触发时本实例只做配置管理，
+        # 状态栏要说实话，不能还显示「调度器就绪」
+        self._sched_owner = self.scheduler.start()
         self._start_crc_history_preload()
         self.root.after(600, self._on_scheduler_status)
         self.root.after(2000, self._tick_sched_status)
@@ -1123,9 +1125,13 @@ class MainWindow(object):
         except Exception:
             pass
         try:
-            self.global_status.configure(
-                text=("● 定时运行中 · %s" % text) if text
-                else "● 调度器就绪 · 每日流水线")
+            if text:
+                status_text = "● 定时运行中 · %s" % text
+            elif getattr(self, "_sched_owner", True):
+                status_text = "● 调度器就绪 · 每日流水线"
+            else:
+                status_text = "● 定时由另一实例负责触发"
+            self.global_status.configure(text=status_text)
         except Exception:
             pass
         self._refresh_sched_bar()

@@ -170,7 +170,10 @@ python -m unittest discover -s tests -v     # 跑入库回归测试（脱敏样�
 
 两者互不影响：应用内调度在 `scripts/schedules.json` 存配置（不入库），
 Windows 计划任务由系统自己管。定时任务都是**子进程**跑（`--cli`），
-输出回流到界面「运行日志」，结果落各自任务目录。
+输出回流到界面「运行日志」，结果落各自任务目录。Rust 界面开着时由
+常驻调度进程（`main.py --scheduler-daemon`，界面自动拉起/关掉）负责
+到点触发，顶栏显示「定时：就绪/运行中」，「定时任务总览」里能看
+调度日志；多个界面同时开只许一个触发，不会重复跑。
 
 ### 每日自动跑「接口采集 + 配置备份 + CRC 对比」（Windows 计划任务）
 
@@ -257,7 +260,8 @@ network-toolkit/
 │   ├── bridge.py           # Rust UI 桥接：消息流 JSON 化（协议行纯 ASCII）
 │   ├── bridge_actions.py   # Rust UI 管理命令（定时/凭证/历史/自检）
 │   ├── chart_data.py       # 图表数据化（Figure → 结构化数据过桥）
-│   └── scheduler.py        # 应用内定时调度器（每工具一个时间点，子进程执行）
+│   ├── scheduler.py        # 应用内定时调度器（每工具一个时间点，子进程执行）
+│   └── scheduler_daemon.py # 常驻调度 sidecar（Rust 界面开着时到点触发）
 ├── infra/                 # 基础设施层
 │   ├── connector.py        # 双通道：netmiko / paramiko（+ telnetlib）
 │   ├── credential_store.py # 凭证加密（DPAPI 优先，Fernet 降级）
@@ -368,6 +372,7 @@ class MyTool(BaseTool):
 | 6 | 自己读凭证文件 | 用 `ctx.get_credential(ref)`；凭证永不明文落盘 |
 | 7 | 往结果目录外写文件 | 只写 `ctx.output_dir` 与 `ctx.raw_dir` |
 | 8 | 「状态」「失败原因」两列自己填 | 框架会覆盖成统一中文文案，工具填空字符串即可 |
+| 9 | 长循环/分阶段重活不查取消 | 循环与阶段边界查 `ctx.cancelled()`，取消就尽快返回（引擎判 CANCELLED 并落盘），别再写 Excel/画图；并发项用 `run_parallel` 已内置 |
 
 ## 6. 连接层说明（双通道）
 
@@ -686,6 +691,7 @@ Supported parameter types: `text / password / int / bool / choice / file / dir /
 | 6 | Reading credential files yourself | Use `ctx.get_credential(ref)`; credentials are never stored in plain text |
 | 7 | Writing outside the result directory | Only write to `ctx.output_dir` and `ctx.raw_dir` |
 | 8 | Filling in "Status" / "Failure Reason" columns yourself | The framework overwrites them with unified Chinese text; leave empty strings |
+| 9 | Long loops / staged heavy work ignoring cancellation | Check `ctx.cancelled()` at loop and stage boundaries and return promptly (engine marks CANCELLED and persists results); do not start Excel/chart work after cancel. `run_parallel` already handles concurrent items |
 
 ### 6. Connection layer (dual channel)
 

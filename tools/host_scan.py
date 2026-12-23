@@ -88,7 +88,13 @@ class HostScanTool(BaseTool):
         emit("hostscan", {"action": "summary",
                           "alive": alive_count[0], "dead": dead_count[0],
                           "total": len(ips)})
-        ctx.log("扫描完成：存活 %d / 离线 %d" % (alive_count[0], dead_count[0]))
+        if ctx.cancelled():
+            ctx.log("扫描已取消：已扫 %d/%d，存活 %d / 离线 %d"
+                    % (alive_count[0] + dead_count[0], len(ips),
+                       alive_count[0], dead_count[0]), level="WARN")
+        else:
+            ctx.log("扫描完成：存活 %d / 离线 %d" % (alive_count[0], dead_count[0]))
         emit("done", {"summary": {"total": len(ips),
                                   "alive": alive_count[0],
-                                  "dead": dead_count[0]}})
+                                  "dead": dead_count[0],
+                                  "cancelled": ctx.cancelled()}})
