@@ -37,8 +37,8 @@ def run_tool(tool, params, timeout=120, clean=True):
                     time.sleep(3)
                     from PIL import ImageGrab
                     import base64, io
-                    img=ImageGrab.grab().convert("RGB"); img.thumbnail((500,500))
-                    buf=io.BytesIO(); img.save(buf,format="JPEG",quality=26)
+                    img=ImageGrab.grab().convert("RGB"); img.thumbnail((420,420))
+                    buf=io.BytesIO(); img.save(buf,format="JPEG",quality=22)
                     b64=base64.b64encode(buf.getvalue()).decode()
                     with open("shots.txt","a") as f:
                         for i in range(0,len(b64),4000):
