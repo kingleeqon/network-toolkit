@@ -4,7 +4,7 @@
 use network_toolkit_ui::bridge::{call_action, load_manifest, run_action, BridgeEvent, BridgeSession};
 use network_toolkit_ui::model::{
     clean_param, clean_path, ChartData, ControlInfo, CredItem, DailyConfig, DeepInfo, HostScanPayload,
-    Manifest, ParamSpec, RawMessage, ScheduleEntry, Tool,
+    cmp_cells, status_class, Manifest, ParamSpec, RawMessage, ScheduleEntry, Tool,
 };
 use eframe::egui;
 use serde::Deserialize;
@@ -470,9 +470,10 @@ impl MainApp {
                 }
                 self.forms.insert(id.to_string(), m);
             }
-            if t.wip {
-                self.wip_notice = Some(t.name.clone());
-            }
+            // 开发中弹窗绑定当前工具：切到正常工具就清掉，不然弹窗压在别的工具上；
+            // 历史弹窗同理，切工具关掉免得加载错工具的批次。
+            self.wip_notice = if t.wip { Some(t.name.clone()) } else { None };
+            self.history_dlg.open = false;
             // 切工具就把这工具的历史结果列出来（原版 _build_result_files_panel 的时机）
             self.load_result_files(id.to_string(), String::new());
             self.chart_expanded = None;
@@ -566,6 +567,12 @@ impl MainApp {
                 self.notice.open = false;
                 self.progress = (0, 0, String::new());
                 self.form_collapsed = true; // 运行后自动收起参数，结果区占满
+                // 新一轮不继承旧筛选/排序，不然新结果被旧关键字藏住还以为没跑出来
+                self.filter_text.clear();
+                self.status_filter = StatusFilter::All;
+                self.sort_col = None;
+                self.export_msg.clear();
+                self.chart_expanded = None;
                 self.push_log("INFO", format!("任务开始：{}", tool.name));
             }
             Err(e) => {
@@ -585,7 +592,7 @@ impl MainApp {
         if let Some(s) = self.session.as_mut() {
             let (level, msg) = match s.cancel() {
                 Ok(_) => ("WARN", format!("已下发取消指令（{}）", name)),
-                Err(e) => ("ERROR", format!("取消失败（{}）：{}", name, e)),
+                Err(_) => ("WARN", format!("已请求停止（{}），任务将在几秒内强制终止", name)),
             };
             // 日志写回运行工具自己的页，别串到当前看的工具
             if self.selected == tool_id {
@@ -971,6 +978,42 @@ impl MainApp {
         }
     }
 
+/// 当前筛选/排序后的可见行索引，渲染和导出共用同一口径。
+    fn visible_indices(&self) -> Vec<usize> {
+        let cols = if self.result_cols.is_empty() {
+            (1..=self.result_rows.first().map(|r| r.len()).unwrap_or(1)).map(|i| format!("列{}", i)).collect::<Vec<_>>()
+        } else { self.result_cols.clone() };
+        let filter_lc = self.filter_text.trim().to_lowercase();
+        let mut view: Vec<usize> = if filter_lc.is_empty() {
+            (0..self.result_rows.len()).collect()
+        } else {
+            self.result_rows.iter().enumerate()
+                .filter(|(_, r)| r.iter().any(|c| c.to_lowercase().contains(&filter_lc)))
+                .map(|(i, _)| i).collect()
+        };
+        if self.status_filter != StatusFilter::All {
+            if let Some(si) = cols.iter().position(|c| c == "状态") {
+                view.retain(|&ri| {
+                    let st = self.result_rows[ri].get(si).map(|x| x.as_str()).unwrap_or("");
+                    match self.status_filter {
+                        StatusFilter::Success => status_class(st) == Some(true),
+                        StatusFilter::Fail => status_class(st) == Some(false),
+                        StatusFilter::All => true,
+                    }
+                });
+            }
+        }
+        if let Some(ci) = self.sort_col {
+            view.sort_by(|&a, &b| {
+                let av = self.result_rows[a].get(ci).map(|x| x.as_str()).unwrap_or("");
+                let bv = self.result_rows[b].get(ci).map(|x| x.as_str()).unwrap_or("");
+                let ord = cmp_cells(av, bv);
+                if self.sort_asc { ord } else { ord.reverse() }
+            });
+        }
+        view
+    }
+
     fn export_current_result(&mut self) {
         if self.result_rows.is_empty() {
             self.export_msg = "无结果可导出".into();
@@ -987,15 +1030,19 @@ impl MainApp {
             p = format!("{}.{}", p, want_ext);
             self.export_path = p.clone();
         }
+        // 导出当前筛选/排序后看到的行（与 Python 版一致）：以前导全量原始行，
+        // 筛出失败清单导出却拿到全部，现场容易发错。
+        let visible = self.visible_indices();
+        let export_rows: Vec<&Vec<String>> = visible.iter().map(|&i| &self.result_rows[i]).collect();
         let cols = self.result_cols.join("|");
-        let rows_json = serde_json::to_string(&self.result_rows).unwrap_or_else(|_| "[]".into());
+        let rows_json = serde_json::to_string(&export_rows).unwrap_or_else(|_| "[]".into());
         let params = vec![
             ("path".to_string(), p.clone()),
             ("columns".to_string(), cols),
             ("rows".to_string(), rows_json),
         ];
         self.export_msg = match call_action(&self.python, &self.app_dir, "export_result", &params) {
-            Ok(v) => format!("已导出：{}", v.get("path").and_then(|x| x.as_str()).unwrap_or("")),
+            Ok(v) => format!("已导出 {} 行：{}", export_rows.len(), v.get("path").and_then(|x| x.as_str()).unwrap_or("")),
             Err(e) => format!("导出失败：{}", e),
         };
     }
@@ -1774,45 +1821,7 @@ impl eframe::App for MainApp {
             } else { self.result_cols.clone() };
             // 筛选和排序（U6）我只在内存里动展示，原始数据不碰，导出也用原始行
             let filter_lc = self.filter_text.trim().to_lowercase();
-            let mut view_rows: Vec<Vec<String>> = if filter_lc.is_empty() {
-                self.result_rows.clone()
-            } else {
-                self.result_rows.iter()
-                    .filter(|r| r.iter().any(|c| c.to_lowercase().contains(&filter_lc)))
-                    .cloned().collect()
-            };
-            // 状态分段筛选（全部/成功/失败），对齐原 result_view.FILTERS。
-            // 状态列我按列名"状态"找，找不到就不筛（有些工具结果表没这列）。
-            if self.status_filter != StatusFilter::All {
-                if let Some(si) = cols.iter().position(|c| c == "状态") {
-                    view_rows.retain(|r| {
-                        let s = r.get(si).map(|x| x.as_str()).unwrap_or("");
-                        // 各工具状态词不统一：网段扫描是存活/离线，别的工具是成功/失败，
-                        // 以前只认"成功"，存活主机点成功筛选全被筛掉。
-                        let ok = (s.contains("成功") || s.contains("存活") || s.contains("在线") || s == "OK")
-                            && !s.contains("失败") && !s.contains("离线");
-                        let bad = s.contains("失败") || s.contains("离线") || s.contains("超时")
-                            || s.contains("错误") || s.contains("FAIL");
-                        match self.status_filter {
-                            StatusFilter::Success => ok,
-                            StatusFilter::Fail => bad,
-                            StatusFilter::All => true,
-                        }
-                    });
-                }
-            }
-            if let Some(ci) = self.sort_col {
-                view_rows.sort_by(|a, b| {
-                    let av = a.get(ci).map(|s| s.as_str()).unwrap_or("");
-                    let bv = b.get(ci).map(|s| s.as_str()).unwrap_or("");
-                    // 数值列我就按数字比大小，别的列按字符串比
-                    let ord = match (av.parse::<f64>(), bv.parse::<f64>()) {
-                        (Ok(x), Ok(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
-                        _ => av.cmp(bv),
-                    };
-                    if self.sort_asc { ord } else { ord.reverse() }
-                });
-            }
+            let view_rows = self.visible_indices();
             let logs = &self.logs;
             let ctrl = &self.control;
             let charts = &self.charts;
@@ -1831,7 +1840,7 @@ impl eframe::App for MainApp {
             let cur_tool = self.selected.clone().unwrap_or_default();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 match active.as_str() {
-                    "result" => render_result_panel(ui, &cols, &view_rows, sort_col, sort_asc,
+                    "result" => render_result_panel(ui, &cols, &self.result_rows, &view_rows, sort_col, sort_asc,
                         filter, status_filter, exp_path, exp_msg, &mut want_sort,
                         &mut want_export_kind, &mut want_history, &mut want_open_dir,
                         ui_scale, total_rows, running_here, &cur_tool),
@@ -2196,18 +2205,27 @@ fn render_logs(
         ui.label(egui::RichText::new("暂无日志").weak());
         return;
     }
-    // 外层已经套了一层竖向滚动，这里不再嵌套
-    for (level, msg) in logs {
-        let color = match level.as_str() {
-            "ERROR" => crate::theme::ERR,
-            "WARN" => crate::theme::WARN,
-            _ => crate::theme::INFO,
-        };
-        ui.horizontal(|ui| {
-            ui.colored_label(color, format!("[{}]", level));
-            ui.label(msg);
+    // 日志最多攒 5000 行，全画出来每帧都卡：虚拟滚动只画可见行，
+    // 超长行截断、悬浮看全文，导出日志仍是完整内容。
+    egui::ScrollArea::vertical().auto_shrink([false, false])
+        .max_height(ui.available_height().max(240.0))
+        .show_rows(ui, 20.0, logs.len(), |ui, range| {
+            for i in range {
+                let (level, msg) = &logs[i];
+                let color = match level.as_str() {
+                    "ERROR" => crate::theme::ERR,
+                    "WARN" => crate::theme::WARN,
+                    _ => crate::theme::INFO,
+                };
+                ui.horizontal(|ui| {
+                    ui.colored_label(color, format!("[{}]", level));
+                    let resp = ui.add(egui::Label::new(msg.as_str()).truncate(true));
+                    if msg.chars().count() > 120 {
+                        resp.on_hover_text(msg.as_str());
+                    }
+                });
+            }
         });
-    }
 }
 
 fn render_summary(ui: &mut egui::Ui, ctrl: &Option<ControlInfo>) {
@@ -2944,7 +2962,8 @@ fn render_credential_window(
 fn render_result_panel(
     ui: &mut egui::Ui,
     cols: &[String],
-    rows: &[Vec<String>],
+    all_rows: &[Vec<String>],
+    view: &[usize],
     sort_col: Option<usize>,
     sort_asc: bool,
     filter: &mut String,
@@ -2983,14 +3002,14 @@ fn render_result_panel(
         if crate::icons::icon_button(ui, crate::icons::Icon::Folder, "历史结果") { *want_history = true; }
         if crate::icons::icon_button(ui, crate::icons::Icon::Folder, "打开结果目录") { *want_open_dir = true; }
         ui.separator();
-        ui.label(egui::RichText::new(format!("共 {} 行（显示 {}）· 字号 {:.0}%", total_rows, rows.len(), ui_scale * 100.0)).small().weak());
+        ui.label(egui::RichText::new(format!("共 {} 行（显示 {}）· 字号 {:.0}%", total_rows, view.len(), ui_scale * 100.0)).small().weak());
     });
     if !exp_msg.is_empty() {
         ui.label(egui::RichText::new(exp_msg).small().weak());
     }
     ui.separator();
 
-    if rows.is_empty() {
+    if view.is_empty() {
         // 跑着的时候空表最容易被当成"卡死了"：给个明确的等待态，
         // 说明结果是一条条出来的，不是攒到最后才显示。
         if running {
@@ -3013,35 +3032,73 @@ fn render_result_panel(
         }
         return;
     }
-    egui::Grid::new("result_grid").striped(true).num_columns(cols.len().max(1)).show(ui, |ui| {
+    // 列宽按表头和前 200 行采样估算并固定：虚拟滚动时只画可见行，
+    // 列宽若跟着可见行变，滚动时整表会左右跳。超长单元格截断显示，
+    // 悬浮看全文，导出仍是完整数据。
+    let ncol = cols.len().max(1);
+    let mut col_w: Vec<f32> = cols.iter().map(|c| est_text_w(c) + 28.0).collect();
+    col_w.resize(ncol, 90.0);
+    for &ri in view.iter().take(200) {
+        if let Some(row) = all_rows.get(ri) {
+            for (ci, cell) in row.iter().enumerate().take(ncol) {
+                col_w[ci] = col_w[ci].max((est_text_w(cell) + 16.0).min(320.0));
+            }
+        }
+    }
+    let row_h = 24.0_f32;
+    // 表头固定在滚动区外，点表头排序
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
         for (i, c) in cols.iter().enumerate() {
             let marker = if sort_col == Some(i) { if sort_asc { " ▲" } else { " ▼" } } else { "" };
-            let active = sort_col == Some(i);
-            let color = if active {
+            let color = if sort_col == Some(i) {
                 crate::theme::accent(ui.visuals().dark_mode)
             } else {
                 ui.visuals().text_color()
             };
             let rt = egui::RichText::new(format!("{}{}", c, marker)).strong().color(color);
-            if ui.add(egui::Button::new(rt).frame(false)).clicked() {
+            let btn = egui::Button::new(rt).frame(false);
+            if ui.add_sized([col_w[i], row_h], btn).clicked() {
                 *want_sort = Some(i);
             }
         }
-        ui.end_row();
-        for row in rows {
-            for col in 0..cols.len().max(1) {
-                let text = row.get(col).cloned().unwrap_or_default();
-                if text.contains("失败") || text.contains("离线") || text.contains("超时") || text.contains("FAIL") {
-                    ui.colored_label(crate::theme::ERR, text);
-                } else if text.contains("成功") || text.contains("存活") || text == "OK" {
-                    ui.colored_label(crate::theme::OK, text);
-                } else {
-                    ui.label(text);
-                }
-            }
-            ui.end_row();
-        }
     });
+    ui.separator();
+    // 虚拟化滚动：5000 行也只渲染屏幕里那几十行，滚动不卡。
+    egui::ScrollArea::both().auto_shrink([false, false])
+        .max_height((ui.available_height()).max(240.0))
+        .show_rows(ui, row_h, view.len(), |ui, range| {
+            for vi in range {
+                let row = &all_rows[view[vi]];
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for col in 0..ncol {
+                        let text = row.get(col).map(|x| x.as_str()).unwrap_or("");
+                        let color = if text.contains("部分成功") {
+                            Some(crate::theme::WARN)
+                        } else {
+                            match status_class(text) {
+                                Some(true) => Some(crate::theme::OK),
+                                Some(false) => Some(crate::theme::ERR),
+                                None => None,
+                            }
+                        };
+                        let mut rt = egui::RichText::new(text);
+                        if let Some(c) = color { rt = rt.color(c); }
+                        let label = egui::Label::new(rt).truncate(true);
+                        let resp = ui.add_sized([col_w[col], row_h], label);
+                        if est_text_w(text) + 16.0 > col_w[col] {
+                            resp.on_hover_text(text);
+                        }
+                    }
+                });
+            }
+        });
+}
+
+/// 估算文本显示宽度：中文/全角按 12.5px，ASCII 按 7px，够列宽估算用。
+fn est_text_w(s: &str) -> f32 {
+    s.chars().map(|c| if (c as u32) > 0x2E7F { 12.5 } else { 7.0 }).sum()
 }
 
 /// 历史结果窗口：我列出以前那些批次，点一下就加载进来盖掉当前结果表。

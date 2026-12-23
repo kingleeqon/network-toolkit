@@ -5,6 +5,71 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// 结果表排序比较：数值按数字比（认千分位逗号、百分号、ms 后缀），
+/// IPv4 按四段数值比（不然 192.168.1.10 会排到 .2 前面），
+/// 其余按字符串比。空值排最后（升序时）。
+pub fn cmp_cells(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (a, b) = (a.trim(), b.trim());
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => return Ordering::Equal,
+        (true, false) => return Ordering::Greater,
+        (false, true) => return Ordering::Less,
+        _ => {}
+    }
+    // 先分桶再桶内比，保证全序：混合数值/文本直接两两比会成环
+    // （9 < 10 < "2a" < "9"），排序结果随初始顺序漂移。
+    fn bucket(s: &str) -> (u8, f64) {
+        if parse_ipv4(s).is_some() { return (0, 0.0); }
+        if let Some(v) = parse_num_cell(s) { return (1, v); }
+        (2, 0.0)
+    }
+    let (ba, va) = bucket(a);
+    let (bb, vb) = bucket(b);
+    if ba != bb { return ba.cmp(&bb); }
+    match ba {
+        0 => parse_ipv4(a).cmp(&parse_ipv4(b)),
+        1 => va.partial_cmp(&vb).unwrap_or(Ordering::Equal),
+        _ => a.cmp(b),
+    }
+}
+
+fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != 4 { return None; }
+    let mut out = [0u8; 4];
+    for (i, p) in parts.iter().enumerate() {
+        if p.is_empty() || !p.bytes().all(|c| c.is_ascii_digit()) { return None; }
+        out[i] = p.parse().ok()?;
+    }
+    Some(out)
+}
+
+fn parse_num_cell(s: &str) -> Option<f64> {
+    let t = s.replace(',', "");
+    let t = t.trim_end_matches('%').trim_end_matches("ms").trim();
+    if t.is_empty() { return None; }
+    // NaN/inf 不算数值，不然跟一切都相等把排序搅乱
+    t.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// 状态词分类：Some(true)=成功，Some(false)=需关注（失败/离线/超时/
+/// 部分成功/已跳过），None=中性。以前用子串判断，部分成功含"成功"
+/// 被算进成功筛选、已跳过两边都不进，跟汇总统计对不上。
+pub fn status_class(s: &str) -> Option<bool> {
+    let s = s.trim();
+    if s.contains("部分成功") || s.contains("失败") || s.contains("离线")
+        || s.contains("超时") || s.contains("错误") || s.contains("跳过")
+        || s.eq_ignore_ascii_case("FAIL") || s.eq_ignore_ascii_case("FAILED") {
+        return Some(false);
+    }
+    if s.contains("成功") || s.contains("存活") || s.contains("在线")
+        || s.eq_ignore_ascii_case("OK") {
+        return Some(true);
+    }
+    None
+}
+
 // ---------- 工具清单 ----------
 
 #[derive(Debug, Clone, Deserialize)]
@@ -722,7 +787,7 @@ pub fn nonneg_bounds(max_x: f64, max_y: f64) -> ([f64; 2], [f64; 2]) {
 
 #[cfg(test)]
 mod bounds_tests {
-    use super::nonneg_bounds;
+    use super::{cmp_cells, nonneg_bounds, status_class};
     #[test]
     fn ping_latency_axis_never_negative() {
         let (mn, mx) = nonneg_bounds(3.0, 110.0);
@@ -735,4 +800,35 @@ mod bounds_tests {
         assert_eq!(mn, [0.0, 0.0]);
         assert!(mx[0] > 0.0 && mx[1] > 0.0);
     }
+    #[test]
+    fn cmp_cells_numeric_ip_and_empty() {
+        use std::cmp::Ordering::*;
+        assert_eq!(cmp_cells("9", "10"), Less);
+        assert_eq!(cmp_cells("1,234", "999"), Greater);
+        assert_eq!(cmp_cells("5%", "12%"), Less);
+        assert_eq!(cmp_cells("3ms", "20ms"), Less);
+        assert_eq!(cmp_cells("192.168.1.2", "192.168.1.10"), Less);
+        assert_eq!(cmp_cells("10.0.0.1", "9.0.0.1"), Greater);
+        assert_eq!(cmp_cells("", "x"), Greater);
+        assert_eq!(cmp_cells("abc", "abd"), Less);
+    }
+
+    #[test]
+    fn status_class_partial_and_skipped() {
+        assert_eq!(status_class("成功"), Some(true));
+        assert_eq!(status_class("存活"), Some(true));
+        assert_eq!(status_class("部分成功"), Some(false));
+        assert_eq!(status_class("已跳过"), Some(false));
+        assert_eq!(status_class("失败"), Some(false));
+        assert_eq!(status_class("处理中"), None);
+    }
+    #[test]
+    fn cmp_cells_total_order_mixed() {
+        use std::cmp::Ordering::*;
+        // 数值桶在文本桶前，不成环
+        assert_eq!(cmp_cells("9", "2a"), Less);
+        assert_eq!(cmp_cells("2a", "10"), Greater);
+        assert_eq!(cmp_cells("NaN", "1"), Greater);
+    }
+
 }

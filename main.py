@@ -459,8 +459,10 @@ def run_bridge_action(action, params):
             info = hs.deep_scan(
                 ip,
                 ttl=int(params.get("ttl", 255) or 255),
-                do_smb=bool(params.get("smb", False)),
-                do_ports=bool(params.get("do_ports", True)),
+                # Rust 侧参数全是字符串，"false" 不能用 bool() 解析（bool("false") 为 True，
+                # 用户关了 SMB 探测还会去探 445）
+                do_smb=str(params.get("smb", "")).strip().lower() in ("1", "true", "yes", "on"),
+                do_ports=str(params.get("do_ports", "true")).strip().lower() not in ("0", "false", "no", "off", ""),
             )
         except Exception as exc:
             info = {"ip": ip, "error": "深度扫描失败：%s" % exc}
