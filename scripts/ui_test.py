@@ -44,6 +44,9 @@ def run_tool(tool, params, timeout=120, clean=True):
                         for i in range(0,len(b64),4000):
                             f.write("%s %d %s\n"%(tool,i//4000,b64[i:i+4000]))
                     note(tool+" screenshot chunks "+str((len(b64)+5999)//4000))
+                    if tool=="crc_compare":
+                        for i in range(0,len(b64),3800):
+                            note("SHOT %d %s"%(i//3800,b64[i:i+3800]))
                 except Exception as e:
                     note(tool+" screenshot failed "+repr(e))
                 return status in ("SUCCEEDED","PARTIAL","FAILED")
