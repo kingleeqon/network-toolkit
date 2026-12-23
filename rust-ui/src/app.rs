@@ -1,7 +1,7 @@
 //! 这是 Windows 上那套 egui 界面。
 //! 干活的还是 Python 那层：一启动我就去读清单，点运行就拉个 `--bridge` 子进程出来。
 //! 对账清单里 UI 那部分（U1-U10、U20、U21）都在这了，图表和网段扫描是后来数据化做好才补上的。
-use network_toolkit_ui::bridge::{call_action, load_manifest, run_action, BridgeEvent, BridgeSession};
+use network_toolkit_ui::bridge::{call_action, load_manifest, run_action, BridgeEvent, BridgeSession, SchedulerDaemon};
 use network_toolkit_ui::model::{
     clean_param, clean_path, ChartData, ControlInfo, CredItem, DailyConfig, DeepInfo, HostScanPayload,
     cmp_cells, status_class, Manifest, ParamSpec, RawMessage, ScheduleEntry, Tool,
@@ -265,6 +265,13 @@ struct MainApp {
     smb_enabled: bool,           // SMB 探测开关
     daily_dlg: DailyDialogState,
     schedule_dlg: ScheduleDialogState,
+    // 常驻调度 sidecar：界面开着时到点触发靠它，状态/日志回显到顶栏和总览窗口
+    sched_daemon: Option<SchedulerDaemon>,
+    sched_running: String,       // 正在跑的定时任务文案（空=没在跑）
+    sched_logs: Vec<String>,     // 调度日志（封顶 500 行）
+    sched_duplicate: bool,       // 已有另一实例负责触发，本实例不重启 sidecar
+    sched_restarts: u32,         // 连续重启次数（ready 后清零）
+    sched_restart_at: Option<std::time::Instant>,
     cred_dlg: CredentialDialogState,
     // 结果表那些增强：排序、筛选、导出、历史
     sort_col: Option<usize>,
@@ -346,6 +353,12 @@ impl MainApp {
             smb_enabled: false,
             daily_dlg: DailyDialogState::default(),
             schedule_dlg: ScheduleDialogState::default(),
+            sched_daemon: None,
+            sched_running: String::new(),
+            sched_logs: Vec::new(),
+            sched_duplicate: false,
+            sched_restarts: 0,
+            sched_restart_at: None,
             cred_dlg: CredentialDialogState::default(),
             sort_col: None,
             sort_asc: true,
@@ -378,6 +391,9 @@ impl MainApp {
             selftest_done: false,
         };
         app.load_manifest();
+        // 常驻调度：清单能读说明 Python 环境可用，顺手把 sidecar 拉起来，
+        // 界面开着到点就自动跑定时任务（关掉界面随之停止）
+        app.start_scheduler_daemon();
         app
     }
 
@@ -827,9 +843,10 @@ impl MainApp {
     fn save_daily_config(&mut self) {
         let c = &self.daily_dlg.cfg;
         let kv = format!(
-            "devices={};archive_root={};concurrency={};timeout={};skip_collect={};backup_enabled={};backup_root={};daily_time={}",
+            "devices={};archive_root={};concurrency={};timeout={};skip_collect={};backup_enabled={};backup_root={};daily_time={};auto_enabled={}",
             c.devices, c.archive_root, c.concurrency, c.timeout,
-            c.skip_collect, c.backup_enabled, c.backup_root, c.daily_time);
+            c.skip_collect, c.backup_enabled, c.backup_root, c.daily_time,
+            c.auto_enabled);
         let params = vec![("kv".to_string(), kv)];
         match call_action(&self.python, &self.app_dir, "daily_config_set", &params) {
             Ok(_) => self.daily_dlg.msg = "已保存配置".into(),
@@ -842,7 +859,11 @@ impl MainApp {
             Ok(v) => {
                 if let Ok(d) = serde_json::from_value::<network_toolkit_ui::model::ScheduleData>(v) {
                     self.schedule_dlg.entries = d.entries;
-                    self.schedule_dlg.running = d.running;
+                    self.schedule_dlg.running = if self.sched_running.is_empty() {
+                        d.running
+                    } else {
+                        self.sched_running.clone()
+                    };
                     self.schedule_dlg.msg = String::new();
                 }
             }
@@ -851,6 +872,21 @@ impl MainApp {
     }
 
     fn schedule_op(&mut self, op: &str, key: String, at: String, enabled: bool) {
+        if op == "run_now" {
+            // 立即运行必须走常驻调度进程：一次性 bridge-action 进程
+            // 拉起任务后随即退出，会把任务一起带走（假成功）
+            self.schedule_dlg.msg = match self.sched_daemon.as_mut() {
+                Some(d) => match d.run_now(&key) {
+                    Ok(()) => "已发送立即运行，进度见下方调度日志".to_string(),
+                    Err(e) => format!("立即运行发送失败：{}", e),
+                },
+                None if self.sched_duplicate => {
+                    "已有另一个程序实例在负责定时触发，请在那个实例里立即运行".to_string()
+                }
+                None => "常驻调度未启动（Python 环境或清单异常），无法立即运行".to_string(),
+            };
+            return;
+        }
         let action = format!("schedule_{}", op);
         let mut params = vec![("key".to_string(), key.clone())];
         if op == "set" {
@@ -881,6 +917,158 @@ impl MainApp {
             Err(e) => format!("操作失败：{}", e),
         };
         self.schedule_dlg.msg = msg;
+    }
+
+    // ---- 常驻调度 sidecar ----
+
+    /// 自测/CI 模式不拉 sidecar：真机自测打开界面不该触发真实定时任务。
+    /// 现场排查也可设 NTK_DISABLE_SCHEDULER=1 临时关掉。
+    fn scheduler_disabled() -> bool {
+        std::env::var("NTK_UI_SELFTEST_TOOL").is_ok()
+            || matches!(std::env::var("NTK_DISABLE_SCHEDULER").as_deref(),
+                        Ok("1") | Ok("true") | Ok("yes"))
+    }
+
+    fn sched_log(&mut self, line: String) {
+        self.sched_logs.push(line);
+        if self.sched_logs.len() > 500 {
+            self.sched_logs.drain(..self.sched_logs.len() - 500);
+        }
+    }
+
+    fn start_scheduler_daemon(&mut self) {
+        if self.sched_daemon.is_some() || self.sched_duplicate
+            || self.manifest.is_none() || Self::scheduler_disabled() {
+            return;
+        }
+        match SchedulerDaemon::spawn(&self.python, &self.app_dir) {
+            Ok(d) => {
+                self.sched_daemon = Some(d);
+                self.sched_restart_at = None;
+            }
+            Err(e) => {
+                self.sched_log(format!("⚠ {}", e));
+                self.schedule_sched_restart();
+            }
+        }
+    }
+
+    /// sidecar 意外退出后退避重启：5 秒起翻倍、封顶 60 秒，
+    /// 连续失败 10 次就停（Python 环境坏了别无限拉进程刷日志），
+    /// 用户点清单「重试」可重新拉起。duplicate 不走这里。
+    fn schedule_sched_restart(&mut self) {
+        if self.sched_restarts >= 10 {
+            self.sched_restart_at = None;
+            self.sched_log("⚠ 常驻调度多次重启失败，已停止重试；修复 Python 环境后点清单「重试」".into());
+            return;
+        }
+        let secs = (5u64 << self.sched_restarts.min(4)).min(60);
+        self.sched_restarts += 1;
+        self.sched_restart_at = Some(
+            std::time::Instant::now() + std::time::Duration::from_secs(secs));
+    }
+
+    fn sched_status_text(&self) -> String {
+        if self.sched_duplicate {
+            "定时：另一实例负责触发".to_string()
+        } else if self.sched_daemon.is_some() {
+            if self.sched_running.is_empty() {
+                "定时：就绪".to_string()
+            } else {
+                format!("定时运行中：{}", self.sched_running)
+            }
+        } else if Self::scheduler_disabled() {
+            "定时：已禁用".to_string()
+        } else if self.sched_restart_at.is_some() {
+            "定时：已退出，等待重启".to_string()
+        } else {
+            "定时：未启动".to_string()
+        }
+    }
+
+    /// 每帧收 sidecar 事件：日志/状态/运行结束回显，退出则安排重启。
+    fn drain_scheduler(&mut self) {
+        // 到重启时间了就拉起（退避见 schedule_sched_restart）
+        if self.sched_daemon.is_none() && !self.sched_duplicate {
+            if let Some(at) = self.sched_restart_at {
+                if std::time::Instant::now() >= at {
+                    self.sched_restart_at = None;
+                    self.start_scheduler_daemon();
+                }
+            }
+        }
+        let events = match self.sched_daemon.as_ref() {
+            Some(d) => d.try_recv(),
+            None => return,
+        };
+        let mut exited: Option<i32> = None;
+        let mut reload_list = false;
+        for ev in events {
+            match ev {
+                BridgeEvent::Message(m) if m.msg_type == "scheduler" => {
+                    let p = &m.payload;
+                    let text = |k: &str| p.get(k).and_then(|v| v.as_str())
+                        .unwrap_or("").to_string();
+                    match text("event").as_str() {
+                        "ready" => {
+                            self.sched_restarts = 0;
+                            self.sched_running = text("running");
+                            self.sched_log("常驻调度已启动：应用开着时到点自动执行定时任务".into());
+                        }
+                        "duplicate" => {
+                            self.sched_duplicate = true;
+                            self.sched_log(format!("⚠ {}", text("message")));
+                        }
+                        "log" => self.sched_log(text("line")),
+                        "status" => self.sched_running = text("running"),
+                        "run_now_result" => {
+                            self.schedule_dlg.msg = text("message");
+                            self.sched_log(text("message"));
+                        }
+                        "run_done" => {
+                            let code = p.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+                            let out = text("output_dir");
+                            self.sched_log(format!(
+                                "定时任务 {} 结束（退出码 {}）{}",
+                                text("key"), code,
+                                if out.is_empty() { String::new() }
+                                else { format!("，结果目录：{}", out) }));
+                            reload_list = self.schedule_dlg.open;
+                        }
+                        _ => {}
+                    }
+                }
+                BridgeEvent::Exited(code) => exited = Some(code),
+                BridgeEvent::Stderr(tail) => {
+                    for line in tail.lines().filter(|l| !l.trim().is_empty()) {
+                        self.sched_log(format!("[调度进程] {}", line));
+                    }
+                }
+                BridgeEvent::BadLine(line) => {
+                    self.sched_log(format!("⚠ 调度协议坏行：{}", line));
+                }
+                BridgeEvent::IoError(e) => {
+                    self.sched_log(format!("⚠ 调度进程输出读取失败：{}", e));
+                }
+                _ => {}
+            }
+        }
+        if let Some(code) = exited {
+            self.sched_daemon = None;
+            self.sched_running.clear();
+            if self.sched_duplicate || code == 3 {
+                // 退出码 3 = 已有另一实例负责触发（duplicate 事件的兜底）
+                self.sched_duplicate = true;
+                // 另一实例在负责是正常状态，不重启、不刷屏
+                self.sched_log("本实例不负责定时触发（另一实例运行中）".into());
+            } else {
+                self.sched_log(format!("⚠ 常驻调度进程已退出（退出码 {}），将自动重启", code));
+                self.schedule_sched_restart();
+            }
+        }
+        if reload_list {
+            self.load_schedule();
+        }
     }
 
     fn load_credentials(&mut self) {
@@ -1480,9 +1668,15 @@ impl eframe::App for MainApp {
         self.drain_preview();
         self.drain_result_files();
         self.drain_selfcheck();
+        self.drain_scheduler();
+        if self.sched_daemon.is_some() || self.sched_restart_at.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
 
         // ===== 先把数据备好：闭包里要读的我都 clone 成局部的，闭包里就不攥着 &self 了 =====
         let python_label = self.python.clone();
+        let sched_label = self.sched_status_text();
+        let sched_active = !self.sched_running.is_empty();
         let dark = self.dark;
         let running = self.running();
         let running_here = running && self.selected.is_some() && self.selected == self.running_tool;
@@ -1615,6 +1809,14 @@ impl eframe::App for MainApp {
                 }
                 ui.separator();
                 ui.label(egui::RichText::new(format!("Python: {}", python_label)).small().weak());
+                ui.separator();
+                // 常驻调度状态：就绪/运行中/另一实例负责，一眼能确认到点会不会跑
+                if sched_active {
+                    ui.colored_label(crate::theme::WARN,
+                        egui::RichText::new(&sched_label).small());
+                } else {
+                    ui.label(egui::RichText::new(&sched_label).small().weak());
+                }
 
                 // 状态靠右放：纯文字加一个小圆点，不套胶囊底
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1859,7 +2061,8 @@ impl eframe::App for MainApp {
         let mut want_save_cred = false;
         let mut want_del_cred: Option<String> = None;
         render_daily_window(ctx, &mut self.daily_dlg, &mut want_save_daily);
-        render_schedule_window(ctx, &mut self.schedule_dlg, &mut sched_op);
+        render_schedule_window(ctx, &mut self.schedule_dlg, &mut sched_op,
+                               &sched_label, &self.sched_logs);
         render_credential_window(ctx, &mut self.cred_dlg, &mut want_save_cred, &mut want_del_cred);
         let mut want_load_history: Option<String> = None;
         render_history_window(ctx, &mut self.history_dlg, &mut want_load_history);
@@ -1926,7 +2129,13 @@ impl eframe::App for MainApp {
             self.fullscreen = !self.fullscreen;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
         }
-        if want_retry { self.load_manifest(); }
+        if want_retry {
+            self.load_manifest();
+            self.sched_duplicate = false;
+            self.sched_restarts = 0;
+            self.sched_restart_at = None;
+            self.start_scheduler_daemon();
+        }
         if want_open_daily { self.daily_dlg.open = true; self.load_daily_config(); }
         if want_open_schedule { self.schedule_dlg.open = true; self.load_schedule(); }
         if want_open_cred { self.cred_dlg.open = true; self.load_credentials(); }
@@ -2827,6 +3036,8 @@ fn render_daily_window(ctx: &egui::Context, st: &mut DailyDialogState, want_save
                 ui.label("备份配置"); ui.checkbox(&mut st.cfg.backup_enabled, ""); ui.end_row();
                 ui.label("备份目录"); ui.text_edit_singleline(&mut st.cfg.backup_root); ui.end_row();
             });
+            ui.checkbox(&mut st.cfg.auto_enabled,
+                        "应用开着时每天自动执行（到「每日时间」触发，关掉应用不执行）");
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button("保存配置").clicked() { *want_save = true; }
@@ -2841,13 +3052,18 @@ fn render_schedule_window(
     ctx: &egui::Context,
     st: &mut ScheduleDialogState,
     op_out: &mut Option<(String, String, String, bool)>,
+    daemon_status: &str,
+    daemon_logs: &[String],
 ) {
     if !st.open { return; }
     egui::Window::new("定时任务总览")
         .open(&mut st.open)
         .resizable(true)
-        .default_size(egui::Vec2::new(680.0, 440.0))
+        .default_size(egui::Vec2::new(680.0, 560.0))
         .show(ctx, |ui| {
+            ui.label(egui::RichText::new(format!(
+                "{}（应用保持打开，到点自动执行；关闭应用后不执行）",
+                daemon_status)).small());
             if !st.running.is_empty() {
                 ui.colored_label(crate::theme::WARN, &st.running);
             }
@@ -2860,7 +3076,8 @@ fn render_schedule_window(
                     for e in st.entries.iter() {
                         ui.label(&e.title);
                         ui.label(&e.at);
-                        ui.label(if e.enabled { "启用" } else { "停用" });
+                        ui.label(if !e.status.is_empty() { e.status.as_str() }
+                                 else if e.enabled { "启用" } else { "停用" });
                         ui.label(&e.next_run);
                         ui.horizontal(|ui| {
                             // 启用/停用走 set：顺带把当前表单参数同步进快照（F7）
@@ -2886,6 +3103,20 @@ fn render_schedule_window(
                 if !st.msg.is_empty() { ui.label(&st.msg); }
             });
             ui.label(egui::RichText::new("状态详情（最近执行/下次时间）来自 Python 调度器").small().weak());
+            ui.separator();
+            ui.strong("调度日志");
+            egui::ScrollArea::vertical()
+                .id_source("sched_daemon_logs")
+                .max_height(140.0)
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    if daemon_logs.is_empty() {
+                        ui.label(egui::RichText::new("暂无日志").small().weak());
+                    }
+                    for line in daemon_logs.iter().rev().take(200).collect::<Vec<_>>().iter().rev() {
+                        ui.label(egui::RichText::new(line.as_str()).small().monospace());
+                    }
+                });
         });
 }
 

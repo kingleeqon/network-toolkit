@@ -16,11 +16,13 @@
 - 一天只跑一次：靠 last.date 判断，失败也记，避免 30 秒一次的重试风暴；
 - 状态可见：running 里记着正在跑的任务与开始时间，界面能显示"运行中 xx（已用时 m:ss）"。
 """
+import contextlib
 import json
 import os
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -36,6 +38,38 @@ DAILY_CONFIG = SCRIPTS_DIR / "daily_config.json"
 PIPELINE_KEY = "daily_pipeline"
 CHECK_INTERVAL = 30          # 秒
 DAY_KEY = "%Y-%m-%d"
+
+
+def _try_lock_file(fh):
+    """非阻塞独占锁一个已打开文件，拿到返回 True，被别人占着返回 False。
+
+    Windows 用 msvcrt.locking 锁首字节，POSIX 用 flock；锁随进程退出
+    自动释放，崩溃不会留死锁。文件内容本身不重要，只当锁的载体。
+    """
+    try:
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except (OSError, IOError):
+        return False
+
+
+def _unlock_file(fh):
+    try:
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except (OSError, IOError):
+        pass
 
 
 def parse_at(text):
@@ -84,8 +118,16 @@ def exit_code_text(code, is_pipeline=False):
 class SchedulerManager(object):
     """管理所有定时任务。"""
 
-    def __init__(self, store_path=None, on_log=None, on_status=None, on_run_done=None):
+    def __init__(self, store_path=None, on_log=None, on_status=None,
+                 on_run_done=None, now_fn=None, check_interval=None):
         self.store_path = Path(store_path or STORE_PATH)
+        # 时钟和检查间隔可注入：单元测试用假时钟推进到触发点、
+        # 用短间隔验常驻循环，不用真等 30 秒或改系统时间
+        self._now_fn = now_fn or datetime.now
+        self.check_interval = (CHECK_INTERVAL if check_interval is None
+                               else max(0.05, float(check_interval)))
+        self._instance_lock_fh = None   # 常驻调度单实例锁（start 时拿）
+        self._mutate_local = threading.local()
         self.on_log = on_log or (lambda line: None)
         self.on_status = on_status or (lambda info: None)
         # 一次定时运行结束后的完整输出：(key, lines, code, output_dir, run_at)
@@ -98,6 +140,9 @@ class SchedulerManager(object):
         self._store_lock = threading.RLock()   # 保护配置文件的读-改-写
         self._reg = None         # Registry 缓存（工具清单运行期不变）
         self._last_read_error = ""  # 配置损坏告警去重（30 秒 tick 不刷屏）
+
+    def _now(self):
+        return self._now_fn()
 
     # ---------- 存储 ----------
     def _read(self):
@@ -140,10 +185,53 @@ class SchedulerManager(object):
         不加锁时两个「读→改→写」会互相覆盖（丢 last 或丢参数，静默发生）。
         """
         with self._store_lock:
-            data = self._read()
-            change(data)
-            self._write(data)
-            return data
+            with self._store_file_lock():
+                data = self._read()
+                change(data)
+                self._write(data)
+                return data
+
+    @contextlib.contextmanager
+    def _store_file_lock(self):
+        """配置读-改-写的跨进程锁。
+
+        Rust 界面的常驻调度进程和一次性管理命令进程会同时改
+        schedules.json，只靠进程内锁会互相覆盖（丢 last/丢参数）。
+        拿不到锁等最多 5 秒，超时降级为无锁执行并告警，不把操作丢掉。
+        同线程嵌套 _mutate 直接放行（flock 按 fd 算，嵌套会自锁）。
+        """
+        if getattr(self._mutate_local, "depth", 0):
+            yield
+            return
+        fh = None
+        locked = False
+        try:
+            self.store_path.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(str(self.store_path.parent / ".schedules-store.lock"),
+                      "a+b")
+            deadline = time.time() + 5.0
+            while True:
+                if _try_lock_file(fh):
+                    locked = True
+                    break
+                if time.time() >= deadline:
+                    self._warn("定时配置跨进程锁等待超时，本次无锁写入")
+                    break
+                time.sleep(0.05)
+        except (OSError, IOError) as exc:
+            self._warn("定时配置跨进程锁不可用（%s），本次无锁写入" % exc)
+        self._mutate_local.depth = 1
+        try:
+            yield
+        finally:
+            self._mutate_local.depth = 0
+            if fh is not None:
+                if locked:
+                    _unlock_file(fh)
+                try:
+                    fh.close()
+                except Exception:
+                    pass
 
     def _write(self, data):
         try:
@@ -189,7 +277,7 @@ class SchedulerManager(object):
             # 记录「改时间/改启用」的时刻：刚配的任务不能因今天的触发点已过就补跑
             # （只改参数的自动同步不算配置变更，不更新这个时间）
             if at is not None or enabled is not None:
-                entry["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                entry["updated_at"] = self._now().strftime("%Y-%m-%d %H:%M:%S")
             data[key] = entry
             item.update(entry)
 
@@ -281,15 +369,15 @@ class SchedulerManager(object):
         if not item.get("enabled"):
             return None
         at = parse_at(item.get("at")) or (8, 30)
-        now = datetime.now()
+        now = self._now()
         target = now.replace(hour=at[0], minute=at[1], second=0, microsecond=0)
         if self.ran_today(key) or now >= target:
             return target + timedelta(days=1)
         return target
 
-    def ran_today(self, key):
+    def ran_today(self, key, now=None):
         last = self.get(key).get("last") or {}
-        return last.get("date") == datetime.now().strftime(DAY_KEY)
+        return last.get("date") == (now or self._now()).strftime(DAY_KEY)
 
     def is_running(self, key):
         with self._lock:
@@ -301,7 +389,7 @@ class SchedulerManager(object):
             if not self.running:
                 return ""
             out = []
-            now = datetime.now()
+            now = self._now()
             for key, info in self.running.items():
                 secs = (now - info["started"]).total_seconds()
                 out.append("%s（已用时 %s）" % (info.get("title") or key,
@@ -314,15 +402,17 @@ class SchedulerManager(object):
         if self.is_running(key):
             with self._lock:
                 info = self.running.get(key) or {}
-                started = info.get("started", datetime.now())
+                started = info.get("started", self._now())
             return "运行中　已用时 %s" % elapsed_text(
-                (datetime.now() - started).total_seconds())
+                (self._now() - started).total_seconds())
         if not item.get("enabled"):
             return "未启用"
         nxt = self.next_run_at(key)
         when = nxt.strftime("%m-%d %H:%M") if nxt else "-"
         last = item.get("last") or {}
-        if last and last.get("date") == datetime.now().strftime(DAY_KEY):
+        if last and last.get("date") == self._now().strftime(DAY_KEY):
+            if last.get("code") is None:
+                return "下次 %s　今天已触发（运行中或上次中断）" % when
             flag = exit_code_text(last.get("code"), is_pipeline=(key == PIPELINE_KEY))
             return "下次 %s　今天已执行：%s" % (when, flag)
         return "下次 %s" % when
@@ -340,15 +430,21 @@ class SchedulerManager(object):
         with self._lock:
             if key in self.running:
                 return False, "「%s」正在执行中" % self.title_of(key)
-            self.running[key] = {"started": datetime.now(),
+            self.running[key] = {"started": self._now(),
                                  "title": self.title_of(key)}
         title = self.title_of(key)
+        if not manual:
+            # 先落「今天已触发」再启动：常驻进程崩溃被界面拉起、
+            # 或用户关掉重开界面时，tick 看到 last.date 就不会把
+            # 还在跑（已成孤儿）的任务再触发一遍。跑完 _record_result
+            # 会用真实退出码覆盖这条占位记录。
+            self._claim_today(key)
         self.on_log("▶ 定时任务开始：%s" % title)
 
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"  # 子进程 stdin 参数/文件系统一律 UTF-8，不吃 GBK 代码页
-        run_at = datetime.now().strftime("%H:%M")
+        run_at = self._now().strftime("%H:%M")
 
         def worker():
             code = -1
@@ -399,12 +495,21 @@ class SchedulerManager(object):
         self._emit_status()
         return True, "已开始执行：%s" % title
 
+    def _claim_today(self, key):
+        def change(data):
+            entry = data.get(key) or {}
+            entry["last"] = {"date": self._now().strftime(DAY_KEY),
+                             "at": self._now().strftime("%Y-%m-%d %H:%M:%S"),
+                             "code": None, "output_dir": ""}
+            data[key] = entry
+        self._mutate(change)
+
     def _record_result(self, key, code, output_dir=None, manual=False):
         def change(data):
             entry = data.get(key) or {}
-            record = {"date": datetime.now().strftime(DAY_KEY),
-                      "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                      "code": int(code),
+            record = {"date": self._now().strftime(DAY_KEY),
+                      "at": self._now().strftime("%Y-%m-%d %H:%M:%S"),
+                      "code": (None if code is None else int(code)),
                       "output_dir": output_dir or ""}
             # 手动运行记 last_manual，不写 last.date——否则手动跑一次
             # 当天定时就被“已执行”吞掉（F9）
@@ -414,17 +519,61 @@ class SchedulerManager(object):
         self._mutate(change)
 
     def stop_all(self):
-        """停掉调度循环（不杀正在跑的子进程，让它跑完）。"""
+        """停掉调度循环（不杀正在跑的子进程，让它跑完），释放单实例锁。"""
         self._stop.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            # _stop.wait 会被 set 立刻唤醒，正常瞬间退出；上限 2 秒
+            # 防止 tick 卡住时拖住界面关闭
+            thread.join(timeout=2.0)
+        self._release_instance_lock()
+
+    def _acquire_instance_lock(self):
+        """常驻调度单实例锁：两个界面（或 Rust + Python 界面）同时开着时，
+        只许一个进程到点触发，另一个只做配置管理，避免同一任务跑两遍。
+        锁文件打不开（目录只读等）时降级放行并告警，不让定时整体失效。
+        """
+        if self._instance_lock_fh is not None:
+            return True
+        try:
+            self.store_path.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(str(self.store_path.parent / ".scheduler.lock"), "a+b")
+        except (OSError, IOError) as exc:
+            self._warn("调度单实例锁不可用（%s），本次不防重复触发" % exc)
+            return True
+        if not _try_lock_file(fh):
+            try:
+                fh.close()
+            except Exception:
+                pass
+            return False
+        self._instance_lock_fh = fh
+        return True
+
+    def _release_instance_lock(self):
+        fh, self._instance_lock_fh = self._instance_lock_fh, None
+        if fh is not None:
+            _unlock_file(fh)
+            try:
+                fh.close()
+            except Exception:
+                pass
 
     # ---------- 生命周期 ----------
     def start(self):
+        """启动常驻调度循环。返回 True=本进程负责触发；
+        False=已有另一个实例在负责，本进程不重复触发。"""
         if self._thread and self._thread.is_alive():
-            return
+            return True
+        if not self._acquire_instance_lock():
+            self.on_log("⚠ 已有另一个程序实例在负责定时触发，"
+                        "本实例只做配置管理，不重复执行")
+            return False
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
         self._emit_status()
+        return True
 
     def _loop(self):
         while not self._stop.is_set():
@@ -433,12 +582,12 @@ class SchedulerManager(object):
             except Exception as exc:
                 # 以前静默 pass：调度器每 30 秒崩一次也无人知道，定时形同虚设
                 self._read_error("调度 tick 异常：%s" % exc)
-            self._stop.wait(CHECK_INTERVAL)
+            self._stop.wait(self.check_interval)
 
-    def _tick(self):
-        now = datetime.now()
+    def _tick(self, now=None):
+        now = now or self._now()
         for key, item in self.enabled_entries().items():
-            if self.is_running(key) or self.ran_today(key):
+            if self.is_running(key) or self.ran_today(key, now=now):
                 continue
             at = parse_at(item.get("at")) or (8, 30)
             target = now.replace(hour=at[0], minute=at[1], second=0, microsecond=0)

@@ -409,6 +409,116 @@ impl Drop for BridgeSession {
     }
 }
 
+/// 常驻调度 sidecar 的句柄：界面开着期间它负责到点触发定时任务。
+///
+/// 以前 Rust 界面只有定时配置的增删改，没有常驻循环——界面开着到点
+/// 也不会跑，「立即运行」的一次性进程还会把刚拉起的任务一起带走。
+/// 现在启动界面就拉起 `python main.py --scheduler-daemon`，调度逻辑
+/// 还是 Python 那份 SchedulerManager（和 Python 界面同一口径），
+/// 事件（ready/log/status/run_done/duplicate）走 stdout JSON 行回来，
+/// 指令（run_now/shutdown）走 stdin。stdin 关掉它就自己退出，
+/// 界面关掉不留孤儿；万一没退干净，Drop 里强杀进程树兜底。
+pub struct SchedulerDaemon {
+    stdin: Option<ChildStdin>,
+    rx: Receiver<BridgeEvent>,
+    pid: u32,
+    exited: Arc<AtomicBool>,
+}
+
+/// 调度指令打包成 stdin 一行 JSON（纯函数，方便单测协议格式）。
+fn scheduler_cmd_line(cmd: &str, key: Option<&str>) -> String {
+    let mut map = serde_json::Map::new();
+    map.insert("cmd".to_string(), serde_json::Value::String(cmd.to_string()));
+    if let Some(k) = key {
+        map.insert("key".to_string(), serde_json::Value::String(k.to_string()));
+    }
+    serde_json::Value::Object(map).to_string() + "\n"
+}
+
+impl SchedulerDaemon {
+    pub fn spawn(python_path: &str, app_dir: &str) -> Result<Self, String> {
+        let mut cmd = Command::new(python_path);
+        cmd.arg("-u")
+            .arg(std::path::Path::new(app_dir).join("main.py"))
+            .arg("--scheduler-daemon");
+        cmd.env("PYTHONIOENCODING", "utf-8");
+        cmd.env("PYTHONUTF8", "1");
+        let err_path = stderr_log_path(app_dir, "scheduler");
+        let err_stdio = match err_path.as_ref().and_then(|p| std::fs::File::create(p).ok()) {
+            Some(f) => Stdio::from(f),
+            None => Stdio::null(),
+        };
+        cmd.current_dir(app_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(err_stdio);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW); // 不弹控制台黑框
+        let mut child: Child = cmd.spawn().map_err(|e| {
+            format!("无法启动常驻调度进程({:?}): {}", python_path, e)
+        })?;
+        let stdin = child.stdin.take();
+        let pid = child.id();
+        let stdout = child.stdout.take().ok_or("常驻调度进程无 stdout")?;
+        let (tx, rx): (Sender<BridgeEvent>, Receiver<BridgeEvent>) = mpsc::channel();
+        let exited = Arc::new(AtomicBool::new(false));
+        spawn_stdout_reader(child, stdout, tx, err_path, exited.clone());
+        Ok(Self { stdin, rx, pid, exited })
+    }
+
+    /// 非阻塞捞事件，界面每帧调一次。
+    pub fn try_recv(&self) -> Vec<BridgeEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.rx.try_recv() { out.push(ev); }
+        out
+    }
+
+    pub fn is_exited(&self) -> bool {
+        self.exited.load(Ordering::SeqCst)
+    }
+
+    fn send(&mut self, cmd: &str, key: Option<&str>) -> Result<(), String> {
+        let fd = self.stdin.as_mut().ok_or("常驻调度进程 stdin 已关闭")?;
+        fd.write_all(scheduler_cmd_line(cmd, key).as_bytes())
+            .map_err(|e| format!("写入调度指令失败: {}", e))?;
+        fd.flush().map_err(|e| e.to_string())
+    }
+
+    /// 立即运行一个定时任务（手动触发，不占当日定时名额）。
+    /// 受理结果经 run_now_result 事件回来，这里只保证指令送达。
+    pub fn run_now(&mut self, key: &str) -> Result<(), String> {
+        self.send("run_now", Some(key))
+    }
+
+    /// 优雅停机：发 shutdown 并关 stdin，它停掉调度循环自己退出
+    /// （正在跑的工具子进程让它跑完，与 Python 界面关闭语义一致，
+    /// 当日名额已在触发时占好、重开界面不会重复跑）；
+    /// sidecar 本身 3 秒还没退才强杀进程树兜底，不留孤儿。
+    pub fn shutdown(&mut self) {
+        let _ = self.send("shutdown", None);
+        drop(self.stdin.take());
+        if !self.exited.load(Ordering::SeqCst) {
+            let pid = self.pid;
+            let exited = self.exited.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                if !exited.load(Ordering::SeqCst) {
+                    kill_process_tree(pid);
+                }
+            });
+        }
+    }
+}
+
+impl Drop for SchedulerDaemon {
+    fn drop(&mut self) {
+        // 关窗口/程序退出时先优雅停，兜底强杀见 shutdown
+        if !self.exited.load(Ordering::SeqCst) {
+            self.shutdown();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,6 +534,18 @@ mod tests {
         assert_eq!(v["cmd"], "params");
         assert_eq!(v["params"]["name"], "default");
         assert_eq!(v["params"]["secret"], "fake-secret");
+    }
+
+    #[test]
+    fn scheduler_cmd_line_is_json() {
+        let v: serde_json::Value =
+            serde_json::from_str(scheduler_cmd_line("run_now", Some("ping_check")).trim()).unwrap();
+        assert_eq!(v["cmd"], "run_now");
+        assert_eq!(v["key"], "ping_check");
+        let v: serde_json::Value =
+            serde_json::from_str(scheduler_cmd_line("shutdown", None).trim()).unwrap();
+        assert_eq!(v["cmd"], "shutdown");
+        assert!(v.get("key").is_none());
     }
 
     #[test]

@@ -226,7 +226,14 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
     """我统一步调：成功失败都返回 {ok, data}，异常我兜住转成 ok=False，不让 Rust 那边收到崩掉的请求。"""
     try:
         if action == "daily_config_get":
-            return {"ok": True, "data": _load_daily()}
+            cfg = _load_daily()
+            if "auto_enabled" not in cfg:
+                # 老配置没这个键：以流水线定时条目的启用状态为准，
+                # 免得 Rust 界面显示未启用、保存时把已有定时关掉
+                from core.scheduler import PIPELINE_KEY
+                cfg["auto_enabled"] = bool(
+                    _scheduler().get(PIPELINE_KEY).get("enabled"))
+            return {"ok": True, "data": cfg}
 
         if action == "daily_config_set":
             cfg = _load_daily()
@@ -244,6 +251,16 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
                 else:
                     cfg[k] = v
             _save_daily(cfg)
+            if "auto_enabled" in changes:
+                # 同步每日流水线定时条目：以前 Rust 保存只写配置、
+                # 不建定时条目，到点永远不会触发（Python 界面保存并
+                # 启用时是 set_schedule 的）。没带 auto_enabled 的旧
+                # 调用不动已有定时，避免误关。
+                from core.scheduler import PIPELINE_KEY
+                _scheduler().set_schedule(
+                    PIPELINE_KEY,
+                    at=cfg.get("daily_time") or "08:30",
+                    enabled=bool(cfg.get("auto_enabled")))
             return {"ok": True, "data": cfg}
 
         if action == "schedule_list":
@@ -292,9 +309,13 @@ def dispatch(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
             return {"ok": True, "data": {}}
 
         if action == "schedule_run_now":
-            sm = _scheduler()
-            ok, msg = sm.run_now(str(params.get("key", "")))
-            return {"ok": bool(ok), "data": {"message": msg}}
+            # 一次性进程里 run_now 起的是守护线程，本进程随即退出会把
+            # 任务一起带走（以前界面报「已开始执行」其实没跑）。
+            # 立即运行改走界面常驻的 --scheduler-daemon，这里明确报错
+            # 而不是假成功。
+            return {"ok": False,
+                    "error": "立即运行需经界面常驻调度进程执行，"
+                             "请在界面「定时任务总览」里操作"}
 
         if action == "credential_list":
             return {"ok": True, "data": _credential_data()}

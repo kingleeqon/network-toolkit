@@ -7,6 +7,8 @@ node_modules/
 output/
 logs/
 scripts/schedules.json
+scripts/.scheduler.lock
+scripts/.schedules-store.lock
 .history_cache.pkl
 *.xlsx
 *.xls
